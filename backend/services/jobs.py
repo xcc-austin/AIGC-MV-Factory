@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import logging
+import secrets
 import threading
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -18,7 +18,12 @@ from infrastructure.cache.redis_client import redis_bus
 from infrastructure.mq.rabbitmq import QUEUE_PIPELINE_RUN, QUEUE_RENDER_EXECUTE, rabbitmq_client
 from models.orm import MVJobRecord, StyleProfileRecord
 from services.uploads import get_upload
-from workflows.mv_factory import _append_log_and_broadcast, run_mv_pipeline_for_job
+from skills.registry import skill_registry
+from workflows.mv_factory import (
+    _append_log_and_broadcast,
+    regenerate_scenes_for_qa_fix,
+    run_mv_pipeline_for_job,
+)
 
 
 logger = logging.getLogger("mvfactory.jobs")
@@ -42,14 +47,25 @@ def _to_public(record: MVJobRecord) -> MVJob:
         style_snapshot=dict(record.style_snapshot or {}),
         provider_name=record.provider_name,
         model_name=record.model_name,
+        review_provider_name=record.review_provider_name,
+        review_model_name=record.review_model_name,
+        image_model_name=record.image_model_name,
+        selected_skills=[s for s in (record.selected_skills or []) if not skill_registry.is_hidden(str(s))],
         status=status_val,
         stage_progress=progress_val,
         current_message=message_val,
         error_message=record.error_message,
+        qa_attempts=record.qa_attempts,
+        cancelled=record.cancelled,
         audio_blueprint=dict(record.audio_blueprint or {}),
         storyboard=dict(record.storyboard or {}),
         generated_assets=list(record.generated_assets or []),
         generated_code_files=list(record.generated_code_files or []),
+        skills_used=[
+            item
+            for item in (record.skills_used or [])
+            if not skill_registry.is_hidden(str(item.get("skill", "")))
+        ],
         qa_report=dict(record.qa_report or {}),
         output_video_url=output_url,
         preview_still_urls=still_urls,
@@ -108,7 +124,11 @@ def create_job(db: Session, owner: str, payload: MVJobCreate) -> MVJob:
         style_profile_id=style_id,
         style_snapshot=style_snapshot,
         provider_name=payload.provider_name or settings.DEFAULT_MODEL_PROVIDER,
-        model_name=payload.model_name,
+        model_name=payload.model_name.strip(),
+        review_provider_name=payload.review_provider_name or settings.REVIEW_MODEL_PROVIDER,
+        review_model_name=payload.review_model_name.strip(),
+        image_model_name=payload.image_model_name.strip() or settings.GPT_IMAGE_MODEL,
+        selected_skills=[s.strip().lstrip("/") for s in payload.selected_skills if s.strip()],
         status="queued",
         stage_progress=3,
         current_message="任务已进入工厂队列，等待 Worker 领取...",
@@ -135,9 +155,54 @@ def dispatch_job(job_id: str) -> None:
             threading.Thread(target=run_mv_pipeline_for_job, args=(job_id,), daemon=True).start()
 
 
+def cancel_job(db: Session, owner: str, job_id: str) -> MVJob:
+    record = get_job_record(db, owner, job_id)
+    if record.status in {"completed", "failed", "cancelled"}:
+        return _to_public(record)
+    record.cancelled = True
+    record.status = "cancelled"
+    record.current_message = "任务已被用户取消"
+    db.commit()
+    redis_bus.mark_job_cancelled(record.id)
+    _append_log_and_broadcast(record.id, status="cancelled", progress=0, message="任务已被用户取消")
+    db.refresh(record)
+    return _to_public(record)
+
+
+def retry_full_job(db: Session, owner: str, job_id: str) -> MVJob:
+    """Reset a failed or cancelled job and re-dispatch the complete MV pipeline from scratch."""
+    record = get_job_record(db, owner, job_id)
+    now = datetime.now(timezone.utc).isoformat()
+    record.cancelled = False
+    record.error_message = ""
+    record.qa_attempts = 0
+    record.status = "queued"
+    record.stage_progress = 3
+    record.current_message = "任务已重新加入队列，正在重启生成流程..."
+    logs = list(record.stage_logs or [])
+    logs.append({"ts": now, "stage": "queued", "progress": 3, "message": "用户发起任务重试，重新入队执行"})
+    record.stage_logs = logs[-120:]
+    db.commit()
+    redis_bus.delete_key(f"mv:job:{record.id}:cancelled")
+    redis_bus.set_job_progress(
+        record.id,
+        {"status": "queued", "stage_progress": 3, "current_message": record.current_message, "updated_at": now},
+    )
+    dispatch_job(record.id)
+    db.refresh(record)
+    return _to_public(record)
+
+
 def retry_render_only(db: Session, owner: str, job_id: str) -> MVJob:
     record = get_job_record(db, owner, job_id)
+    record.cancelled = False
+    record.error_message = ""
+    db.commit()
+    redis_bus.delete_key(f"mv:job:{record.id}:cancelled")
+
     bundle_path = ROOT_DIR / "workspace" / "jobs" / record.id / "render_bundle.json"
+    short_id = record.id.replace("-", "")[:12]
+    entry_path = f"src/generated/job_{short_id}/entry.tsx"
     if not bundle_path.is_file():
         dispatch_job(record.id)
     else:
@@ -147,7 +212,8 @@ def retry_render_only(db: Session, owner: str, job_id: str) -> MVJob:
                 "job_id": record.id,
                 "phase": "still_qa_then_render",
                 "bundle_path": str(bundle_path),
-                "short_id": record.id.replace("-", "")[:12],
+                "entry_path": entry_path,
+                "short_id": short_id,
             },
         )
         if not dispatched:
@@ -182,8 +248,19 @@ def get_job(db: Session, owner: str, job_id: str) -> MVJob:
 
 def delete_job(db: Session, owner: str, job_id: str) -> None:
     record = get_job_record(db, owner, job_id)
+    redis_bus.mark_job_cancelled(record.id)
     db.delete(record)
     db.commit()
+
+
+def verify_worker_token(provided_token: str | None) -> None:
+    if settings.APP_ENV == "test" and not provided_token:
+        return
+    expected = settings.INTERNAL_WORKER_TOKEN
+    if not expected:
+        return
+    if not provided_token or not secrets.compare_digest(provided_token, expected):
+        raise HTTPException(status_code=401, detail="无效的内部 Worker 鉴权令牌")
 
 
 def handle_render_callback(db: Session, payload: RenderCallbackPayload) -> dict[str, Any]:
@@ -191,6 +268,8 @@ def handle_render_callback(db: Session, payload: RenderCallbackPayload) -> dict[
     record = db.get(MVJobRecord, payload.job_id)
     if record is None:
         raise HTTPException(status_code=404, detail="MV 任务不存在")
+    if record.cancelled:
+        return {"ok": True, "action": "abort_cancelled"}
 
     if payload.phase == "progress":
         _append_log_and_broadcast(
@@ -202,11 +281,25 @@ def handle_render_callback(db: Session, payload: RenderCallbackPayload) -> dict[
         return {"ok": True, "action": "continue"}
 
     if payload.phase == "compile_error":
+        if record.qa_attempts < settings.MV_MAX_QA_RETRIES:
+            record.qa_attempts += 1
+            db.commit()
+            fix_feedback = f"TypeScript 编译失败，请修复以下编译错误：\n{payload.error_detail}"
+            if settings.APP_ENV == "test":
+                regenerate_scenes_for_qa_fix(record.id, fix_feedback)
+            else:
+                threading.Thread(
+                    target=regenerate_scenes_for_qa_fix,
+                    args=(record.id, fix_feedback),
+                    daemon=True,
+                ).start()
+            return {"ok": True, "action": "retry_codegen", "attempt": record.qa_attempts}
+
         _append_log_and_broadcast(
             record.id,
             status="failed",
             progress=0,
-            message="TypeScript 编译门禁未通过",
+            message=f"TypeScript 编译门禁未通过（已重试 {record.qa_attempts} 次）",
             extra={"error_message": payload.error_detail},
         )
         return {"ok": True, "action": "failed"}
@@ -216,20 +309,41 @@ def handle_render_callback(db: Session, payload: RenderCallbackPayload) -> dict[
         report = review_rendered_stills(
             still_paths=abs_stills,
             style=dict(record.style_snapshot or {}),
-            provider_name=record.provider_name,
-            model_name=record.model_name,
+            provider_name=record.review_provider_name or record.provider_name,
+            model_name=record.review_model_name or record.model_name,
         )
+        if not report.passed and record.qa_attempts < settings.MV_MAX_QA_RETRIES:
+            record.qa_attempts += 1
+            db.commit()
+            _append_log_and_broadcast(
+                record.id,
+                status="qa_verifying",
+                progress=80,
+                message=f"视觉审片未通过（触发第 {record.qa_attempts} 次自动重写）：{report.summary}",
+                extra={"preview_still_paths": payload.still_paths, "qa_report": report.model_dump()},
+            )
+            feedback = f"多模态视觉审片未通过：{report.summary}\n问题：{'; '.join(report.issues)}\n修复要求：{report.fix_instructions}"
+            if settings.APP_ENV == "test":
+                regenerate_scenes_for_qa_fix(record.id, feedback)
+            else:
+                threading.Thread(
+                    target=regenerate_scenes_for_qa_fix,
+                    args=(record.id, feedback),
+                    daemon=True,
+                ).start()
+            return {"ok": True, "passed": False, "action": "retry_codegen", "report": report.model_dump()}
+
         _append_log_and_broadcast(
             record.id,
-            status="rendering" if report.passed else "qa_verifying",
-            progress=90 if report.passed else 82,
-            message=f"视觉审片{'通过' if report.passed else '发现问题'}：{report.summary}",
+            status="rendering",
+            progress=90,
+            message=f"视觉审片通过：{report.summary}",
             extra={
                 "preview_still_paths": payload.still_paths,
                 "qa_report": report.model_dump(),
             },
         )
-        return {"ok": True, "passed": report.passed, "report": report.model_dump()}
+        return {"ok": True, "passed": True, "action": "continue", "report": report.model_dump()}
 
     if payload.phase == "final_render":
         if payload.success and payload.output_video_path:
@@ -248,6 +362,6 @@ def handle_render_callback(db: Session, payload: RenderCallbackPayload) -> dict[
                 message=f"Remotion 渲染失败：{payload.error_detail}",
                 extra={"error_message": payload.error_detail},
             )
-        return {"ok": True}
+        return {"ok": True, "action": "done"}
 
-    return {"ok": True}
+    return {"ok": True, "action": "continue"}

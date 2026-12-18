@@ -1,0 +1,135 @@
+providers:
+  openai:
+    display_name: OpenAI
+    capability: llm
+    default_model: gpt-6.3-astra
+    models:
+    - id: gpt-6-astra
+      label: GPT-6 Astra
+      tags:
+      - llm
+      - flagship
+      - code
+      - vision
+    - id: gpt-6.2-astra
+      label: GPT-6.2 Astra
+      tags:
+      - llm
+      - flagship
+      - code
+      - vision
+    - id: gpt-6.2-sol
+      label: GPT-6.2 Sol
+      tags:
+      - llm
+      - flagship
+      - vision
+    - id: gpt-6.3-astra
+      label: GPT-6.3 Astra
+      tags:
+      - llm
+      - flagship
+      - code
+      - vision
+      - new
+    - id: codex-auto-review
+      label: Codex Auto Review
+      tags:
+      - llm
+      - code
+      - review
+    - id: gpt-5.6-sol
+      label: GPT-5.6 Sol
+      tags:
+      - llm
+      - vision
+    - id: gpt-5.6-terra
+      label: GPT-5.6 Terra
+      tags:
+      - llm
+      - fast
+    - id: gpt-6-sol
+      label: GPT-6 Sol
+      tags:
+      - llm
+      - vision
+    - id: gpt-6.1-sol
+      label: GPT-6.1 Sol
+      tags:
+      - llm
+      - vision
+  deepseek:
+    display_name: DeepSeek
+    capability: llm
+    default_model: deepseek-v4-pro
+    models:
+    - id: deepseek-v4-pro
+      label: DeepSeek V4 Pro
+      tags:
+      - llm
+      - flagship
+      - code
+      - new
+    - id: deepseek-flash
+      label: DeepSeek Flash
+      tags:
+      - llm
+      - fast
+    - id: deepseek-v4.1-flash
+      label: DeepSeek V4.1 Flash
+      tags:
+      - llm
+      - fast
+      - new
+    - id: deepseek-v4.1-flash-1017
+      label: DeepSeek V4.1 Flash 1017
+      tags:
+      - llm
+      - fast
+      - new
+    - id: deepseek-v4.1-flash-1214
+      label: DeepSeek V4.1 Flash 1214
+      tags:
+      - llm
+      - fast
+      - new
+  gpt_image:
+    display_name: GPT Image 2
+    capability: image
+    default_model: gpt-image-2.6
+    models:
+    - id: gpt-image-2.6
+      label: GPT Image 2.6
+      tags:
+      - image
+      - flagship
+    - id: gpt-image-2.6-flare
+      label: GPT Image 2.6 Flare
+      tags:
+      - image
+      - flagship
+      - cinematic
+    - id: gpt-image-2.6-sunburst
+      label: GPT Image 2.6 Sunburst
+      tags:
+      - image
+      - flagship
+      - vibrant
+    - id: gpt-image-2
+      label: GPT Image 2
+      tags:
+      - image
+    - id: gpt-image-2.5
+      label: GPT Image 2.5
+      tags:
+      - image
+    - id: gpt-image-2.5-flare
+      label: GPT Image 2.5 Flare
+      tags:
+      - image
+      - cinematic
+    - id: gpt-image-2.5-sunburst
+      label: GPT Image 2.5 Sunburst
+      tags:
+      - image
+      - vibrant

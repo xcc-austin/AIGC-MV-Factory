@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from copy import deepcopy
-from typing import Any
+from typing import Any, Iterator
 
 import httpx
 
@@ -43,6 +43,27 @@ class OpenAICompatibleProvider:
         self._request_timeout_seconds = request_timeout_seconds
         self._transport_retries = max(0, transport_retries)
         self._transport = transport
+
+    def list_models(self, *, timeout_seconds: float = 15.0) -> list[str]:
+        """Fetch live model IDs from the OpenAI-compatible relay's /models endpoint."""
+        candidates = [f"{self._base_url}/models"]
+        if not self._base_url.endswith("/v1"):
+            candidates.append(f"{self._base_url}/v1/models")
+        headers = {"Authorization": f"Bearer {self._api_key}", "Accept": "application/json"}
+        with httpx.Client(timeout=timeout_seconds, transport=self._transport) as client:
+            for url in candidates:
+                try:
+                    response = client.get(url, headers=headers)
+                    if response.status_code != 200:
+                        continue
+                    payload = response.json()
+                    rows = payload.get("data") if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
+                    ids = sorted({str(row["id"]).strip() for row in rows or [] if isinstance(row, dict) and row.get("id")})
+                    if ids:
+                        return ids
+                except Exception as exc:
+                    logger.warning("provider_list_models_failed url=%s err=%s", url, type(exc).__name__)
+        return []
 
     def request_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Send a LangChain-style chat payload through the configured relay protocol."""
@@ -103,6 +124,117 @@ class OpenAICompatibleProvider:
                 normalized = self._normalize_chat_response(response.json(), used_wire_api)
         logger.info("provider_chat_completed wire_api=%s status=%s", used_wire_api, response.status_code)
         return normalized
+
+    def stream_chat(self, payload: dict[str, Any]) -> Iterator[dict[str, Any]]:
+        """
+        Stream token deltas (reasoning_content, content, tool_call_chunks) via OpenAI-compatible
+        `/chat/completions` SSE (`stream: true`). Falls back to non-streaming `request_chat` if
+        an upstream relay rejects streaming.
+        """
+        stream_payload = deepcopy(payload)
+        stream_payload["stream"] = True
+        url = f"{self._base_url}/chat/completions"
+        logger.info("provider_stream_started model=%s", stream_payload.get("model", ""))
+
+        try:
+            with httpx.Client(timeout=self._request_timeout_seconds, transport=self._transport) as client:
+                with client.stream(
+                    "POST",
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {self._api_key}",
+                        "Accept": "text/event-stream",
+                    },
+                    json=stream_payload,
+                ) as response:
+                    if response.status_code in {400, 405, 422, 501}:
+                        logger.info("provider_stream_fallback status=%s", response.status_code)
+                        fallback = self.request_chat(payload)
+                        yield {
+                            "text": fallback.get("text", ""),
+                            "reasoning": fallback.get("reasoning", ""),
+                            "tool_call_chunks": [
+                                {
+                                    "index": idx,
+                                    "id": tc.get("id", ""),
+                                    "name": tc.get("name", ""),
+                                    "args": json.dumps(tc.get("args", {}), ensure_ascii=False),
+                                }
+                                for idx, tc in enumerate(fallback.get("tool_calls", []))
+                            ],
+                            "usage": fallback.get("usage", {}),
+                            "finish_reason": fallback.get("finish_reason"),
+                        }
+                        return
+
+                    response.raise_for_status()
+                    for line in response.iter_lines():
+                        if not line:
+                            continue
+                        text_line = line.decode("utf-8", errors="ignore") if isinstance(line, bytes) else line
+                        if not text_line.startswith("data:"):
+                            continue
+                        raw = text_line[5:].strip()
+                        if not raw or raw == "[DONE]":
+                            if raw == "[DONE]":
+                                break
+                            continue
+                        try:
+                            event = json.loads(raw)
+                        except json.JSONDecodeError:
+                            continue
+
+                        choices = event.get("choices") or []
+                        if not choices:
+                            if event.get("usage"):
+                                yield {"text": "", "reasoning": "", "tool_call_chunks": [], "usage": event["usage"], "finish_reason": None}
+                            continue
+
+                        choice = choices[0]
+                        delta = choice.get("delta") or {}
+                        reasoning_delta = str(delta.get("reasoning_content") or delta.get("reasoning") or "")
+                        content_delta = str(delta.get("content") or "")
+                        tc_chunks: list[dict[str, Any]] = []
+                        for item in delta.get("tool_calls") or []:
+                            fn = item.get("function") or {}
+                            tc_chunks.append(
+                                {
+                                    "index": int(item.get("index", 0)),
+                                    "id": item.get("id"),
+                                    "name": fn.get("name"),
+                                    "args": fn.get("arguments") or "",
+                                }
+                            )
+                        finish_reason = choice.get("finish_reason")
+                        usage = event.get("usage") or {}
+                        if reasoning_delta or content_delta or tc_chunks or finish_reason or usage:
+                            yield {
+                                "text": content_delta,
+                                "reasoning": reasoning_delta,
+                                "tool_call_chunks": tc_chunks,
+                                "usage": usage,
+                                "finish_reason": finish_reason,
+                            }
+        except httpx.HTTPStatusError:
+            raise
+        except Exception as exc:
+            logger.warning("provider_stream_error_fallback err=%s", exc)
+            fallback = self.request_chat(payload)
+            yield {
+                "text": fallback.get("text", ""),
+                "reasoning": fallback.get("reasoning", ""),
+                "tool_call_chunks": [
+                    {
+                        "index": idx,
+                        "id": tc.get("id", ""),
+                        "name": tc.get("name", ""),
+                        "args": json.dumps(tc.get("args", {}), ensure_ascii=False),
+                    }
+                    for idx, tc in enumerate(fallback.get("tool_calls", []))
+                ],
+                "usage": fallback.get("usage", {}),
+                "finish_reason": fallback.get("finish_reason"),
+            }
 
     def _responses_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         messages = payload.get("messages", [])
@@ -190,9 +322,18 @@ class OpenAICompatibleProvider:
     def _normalize_chat_response(body: dict[str, Any], wire_api: str) -> dict[str, Any]:
         if wire_api == "responses":
             text = body.get("output_text", "")
+            reasoning_parts: list[str] = []
             tool_calls: list[dict[str, Any]] = []
             for item in body.get("output", []):
-                if item.get("type") == "function_call":
+                item_type = item.get("type")
+                if item_type == "reasoning":
+                    for s in item.get("summary") or []:
+                        if isinstance(s, dict) and s.get("text"):
+                            reasoning_parts.append(str(s["text"]).strip())
+                    for c in item.get("content") or []:
+                        if isinstance(c, dict) and c.get("text"):
+                            reasoning_parts.append(str(c["text"]).strip())
+                elif item_type == "function_call":
                     arguments = item.get("arguments", {})
                     tool_calls.append({
                         "id": item.get("call_id", item.get("id", "")),
@@ -200,11 +341,12 @@ class OpenAICompatibleProvider:
                         "args": json.loads(arguments) if isinstance(arguments, str) else arguments,
                     })
                 for content in item.get("content", []):
-                    if not text and content.get("type") in {"output_text", "text"}:
+                    if not text and isinstance(content, dict) and content.get("type") in {"output_text", "text"}:
                         text = content.get("text", "")
             usage = body.get("usage", {})
             return {
                 "text": text,
+                "reasoning": "\n".join(p for p in reasoning_parts if p).strip(),
                 "tool_calls": tool_calls,
                 "usage": {
                     "input_tokens": usage.get("input_tokens", 0),
@@ -214,6 +356,7 @@ class OpenAICompatibleProvider:
             }
         choice = body["choices"][0]
         message = choice["message"]
+        reasoning_text = str(message.get("reasoning_content") or message.get("reasoning") or "").strip()
         tool_calls = []
         for item in message.get("tool_calls", []):
             function = item.get("function", {})
@@ -225,6 +368,7 @@ class OpenAICompatibleProvider:
             })
         return {
             "text": message.get("content") or "",
+            "reasoning": reasoning_text,
             "tool_calls": tool_calls,
             "usage": body.get("usage", {}),
             "finish_reason": choice.get("finish_reason"),

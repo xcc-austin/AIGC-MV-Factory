@@ -60,6 +60,42 @@ class RedisBus:
             self._client = None
             return {"status": "degraded", "error": str(exc)}
 
+    def set_raw(self, key: str, value: str, ttl_seconds: int = 600) -> None:
+        client = self._ensure_client()
+        if client is not None:
+            try:
+                client.setex(key, ttl_seconds, value)
+                return
+            except Exception as exc:
+                logger.warning("redis_set_raw_failed key=%s err=%s", key, exc)
+        self._fallback_store[key] = value
+
+    def get_raw(self, key: str) -> str | None:
+        client = self._ensure_client()
+        if client is not None:
+            try:
+                val = client.get(key)
+                if val is not None:
+                    return val
+            except Exception:
+                pass
+        return self._fallback_store.get(key)
+
+    def delete_key(self, key: str) -> None:
+        client = self._ensure_client()
+        if client is not None:
+            try:
+                client.delete(key)
+            except Exception:
+                pass
+        self._fallback_store.pop(key, None)
+
+    def mark_job_cancelled(self, job_id: str) -> None:
+        self.set_raw(f"mv:job:{job_id}:cancelled", "1", ttl_seconds=3600)
+
+    def is_job_cancelled(self, job_id: str) -> bool:
+        return self.get_raw(f"mv:job:{job_id}:cancelled") == "1"
+
     def set_job_progress(self, job_id: str, payload: dict[str, Any], ttl_seconds: int = 86400) -> None:
         encoded = json.dumps(payload, ensure_ascii=False, default=str)
         key = f"mv:job:{job_id}:progress"

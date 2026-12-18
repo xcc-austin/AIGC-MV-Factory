@@ -1,0 +1,25 @@
+{
+  "name": "aigc-mv-renderer",
+  "version": "0.2.0",
+  "private": true,
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "worker": "tsx worker/render_worker.ts"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.242",
+    "amqplib": "^0.10.5",
+    "ioredis": "^5.4.2",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "^4.0.242"
+  },
+  "devDependencies": {
+    "@types/amqplib": "^0.10.6",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

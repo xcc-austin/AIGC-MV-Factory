@@ -3,12 +3,12 @@ from __future__ import annotations
 import asyncio
 import json
 from operator import itemgetter
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.output_parsers.openai_tools import JsonOutputKeyToolsParser, PydanticToolsParser
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.runnables import Runnable, RunnableMap, RunnablePassthrough
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
@@ -24,6 +24,9 @@ def _message_payload(message: BaseMessage) -> dict[str, Any]:
         return {"role": "tool", "content": message.content, "tool_call_id": message.tool_call_id}
     elif isinstance(message, AIMessage):
         payload: dict[str, Any] = {"role": "assistant", "content": message.content}
+        reasoning = message.additional_kwargs.get("reasoning")
+        if reasoning and message.tool_calls:
+            payload["reasoning_content"] = str(reasoning)
         if message.tool_calls:
             payload["tool_calls"] = [
                 {
@@ -86,13 +89,58 @@ class RelayChatModel(BaseChatModel):
             {"id": item["id"], "name": item["name"], "args": item.get("args", {}), "type": "tool_call"}
             for item in normalized.get("tool_calls", [])
         ]
+        additional_kwargs: dict[str, Any] = {}
+        if normalized.get("reasoning"):
+            additional_kwargs["reasoning"] = normalized["reasoning"]
         message = AIMessage(
             content=normalized.get("text", ""),
             tool_calls=tool_calls,
+            additional_kwargs=additional_kwargs,
             usage_metadata=_usage_metadata(normalized.get("usage", {})),
             response_metadata={"finish_reason": normalized.get("finish_reason")},
         )
         return ChatResult(generations=[ChatGeneration(message=message)])
+
+    def _stream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> Iterator[ChatGenerationChunk]:
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": [_message_payload(message) for message in messages],
+        }
+        for key in ("tools", "tool_choice", "response_format"):
+            if kwargs.get(key) is not None:
+                payload[key] = kwargs[key]
+        if stop:
+            payload["stop"] = stop
+
+        for delta in self.transport.stream_chat(payload):
+            text = delta.get("text", "")
+            reasoning = delta.get("reasoning", "")
+            tc_chunks = delta.get("tool_call_chunks") or []
+            additional_kwargs: dict[str, Any] = {}
+            if reasoning:
+                additional_kwargs["reasoning"] = reasoning
+            usage = _usage_metadata(delta.get("usage") or {})
+            response_metadata: dict[str, Any] = {}
+            if delta.get("finish_reason"):
+                response_metadata["finish_reason"] = delta["finish_reason"]
+
+            chunk_msg = AIMessageChunk(
+                content=text,
+                tool_call_chunks=tc_chunks,
+                additional_kwargs=additional_kwargs,
+                usage_metadata=usage,
+                response_metadata=response_metadata,
+            )
+            gen_chunk = ChatGenerationChunk(message=chunk_msg)
+            if run_manager and text:
+                run_manager.on_llm_new_token(text, chunk=gen_chunk)
+            yield gen_chunk
 
     async def _agenerate(
         self,

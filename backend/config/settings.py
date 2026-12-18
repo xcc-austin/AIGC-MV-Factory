@@ -30,14 +30,15 @@ class Settings(BaseSettings):
     RABBITMQ_URL: str = "amqp://mvfactory:mvfactory@localhost:5672/"
     QUEUE_DISPATCH_MODE: str = "rabbitmq"  # "rabbitmq" | "inline"
 
+    INTERNAL_WORKER_TOKEN: str = "mv-factory-dev-worker-token"
     SESSION_SECRET: str = "mv-factory-local-dev-secret"
     ADMIN_USERNAME: str = "director"
     ADMIN_PASSWORD: str = "director"
 
     OPENAI_API_KEY: str = ""
     OPENAI_BASE_URL: str = ""
-    OPENAI_MODEL: str = "gpt-5.6-luna"
-    OPENAI_REVIEW_MODEL: str = "gpt-5.6-luna"
+    OPENAI_MODEL: str = "gpt-6.3-astra"
+    OPENAI_REVIEW_MODEL: str = "gpt-6.3-astra"
     OPENAI_REASONING_EFFORT: str = "xhigh"
     OPENAI_DISABLE_RESPONSE_STORAGE: bool = True
     LLM_REQUEST_TIMEOUT_SECONDS: float = 300
@@ -45,16 +46,21 @@ class Settings(BaseSettings):
 
     DEEPSEEK_API_KEY: str = ""
     DEEPSEEK_BASE_URL: str = "https://api.deepseek.com"
-    DEEPSEEK_MODEL: str = "deepseek-chat"
-    DEEPSEEK_REVIEW_MODEL: str = "deepseek-chat"
+    DEEPSEEK_MODEL: str = "deepseek-v4-pro"
+    DEEPSEEK_REVIEW_MODEL: str = "deepseek-v4-pro"
 
     GPT_IMAGE_API_KEY: str = ""
     GPT_IMAGE_BASE_URL: str = ""
-    GPT_IMAGE_MODEL: str = "gpt-image-2"
-    GPT_IMAGE_MODELS: str = "gpt-image-2,gpt-image-2.5-flare,gpt-image-2.5-sunburst"
+    GPT_IMAGE_MODEL: str = "gpt-image-2.6"
+    GPT_IMAGE_MODELS: str = (
+        "gpt-image-2.6,gpt-image-2.6-flare,gpt-image-2.6-sunburst,"
+        "gpt-image-2.5,gpt-image-2.5-flare,gpt-image-2.5-sunburst,gpt-image-2"
+    )
 
+    MODEL_CATALOG_CACHE_TTL_SECONDS: int = 600
     MV_DEFAULT_FPS: int = 30
     MV_MAX_QA_RETRIES: int = 2
+    MV_MAX_AUDIO_DURATION_SEC: float = 600.0
 
     @property
     def langgraph_checkpoint_url(self) -> str:

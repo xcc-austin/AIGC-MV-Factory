@@ -16,30 +16,40 @@ class ProviderService:
     def status(self) -> dict:
         return self.registry.public_status(self.settings)
 
-    def llm(self, name: str | None = None) -> OpenAICompatibleProvider:
+    def llm(self, name: str | None = None, *, reasoning_effort: str | None = None) -> OpenAICompatibleProvider:
         provider_name = name or self.settings.DEFAULT_MODEL_PROVIDER
         config = self.registry.payload["providers"][provider_name]
         api_key = getattr(self.settings, config["api_key_env"], "")
         if not api_key:
             raise RuntimeError(f"Provider {provider_name} is not configured")
-        reasoning_effort = getattr(self.settings, config.get("reasoning_effort_env", ""), "")
+        resolved_effort = (
+            reasoning_effort.strip()
+            if reasoning_effort and reasoning_effort.strip()
+            else getattr(self.settings, config.get("reasoning_effort_env", ""), "")
+        )
         disable_response_storage = bool(getattr(self.settings, config.get("disable_response_storage_env", ""), True))
         return OpenAICompatibleProvider(
             api_key=api_key,
             base_url=getattr(self.settings, config["base_url_env"]),
             wire_api=config["wire_api"],
             path_prefix=config.get("path_prefix", ""),
-            reasoning_effort=reasoning_effort,
+            reasoning_effort=resolved_effort,
             disable_response_storage=disable_response_storage,
             request_timeout_seconds=self.settings.LLM_REQUEST_TIMEOUT_SECONDS,
             transport_retries=self.settings.LLM_TRANSPORT_RETRIES,
         )
 
-    def chat_model(self, name: str | None = None, model: str | None = None) -> RelayChatModel:
+    def chat_model(
+        self,
+        name: str | None = None,
+        model: str | None = None,
+        *,
+        reasoning_effort: str | None = None,
+    ) -> RelayChatModel:
         provider_name = name or self.settings.DEFAULT_MODEL_PROVIDER
         return RelayChatModel(
             model=(model or self.model_name(provider_name)).strip(),
-            transport=self.llm(provider_name),
+            transport=self.llm(provider_name, reasoning_effort=reasoning_effort),
         )
 
     def model_name(self, name: str | None = None, *, review: bool = False) -> str:

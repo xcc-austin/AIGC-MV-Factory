@@ -109,9 +109,13 @@ services:
     build:
       context: ..
       dockerfile: renderer/Dockerfile
+    env_file:
+      - path: ../.env
+        required: false
     environment:
       REDIS_URL: redis://redis:6379/0
       RABBITMQ_URL: amqp://mvfactory:mvfactory@rabbitmq:5672/
+      BACKEND_INTERNAL_URL: http://backend:8000
       WORKSPACE_DIR: /factory/workspace
       GENERATED_DIR: /factory/renderer/src/generated
     volumes:

@@ -167,6 +167,10 @@ def edit_image(db: Session, owner: str, payload: ImageEditRequest) -> GeneratedI
     source_ids = [str(item) for item in payload.source_image_ids]
     if payload.source_image_id and str(payload.source_image_id) not in source_ids:
         source_ids.insert(0, str(payload.source_image_id))
+    if not source_ids:
+        raise HTTPException(status_code=422, detail="图生图 / 多图生图至少需要选择 1 张参考图")
+    if len(source_ids) > 6:
+        raise HTTPException(status_code=422, detail="多图融合最多支持同时传入 6 张参考图")
     source_paths = [_resolve_image_or_upload_path(db, owner, item_id) for item_id in source_ids]
     mask_path = _resolve_image_or_upload_path(db, owner, str(payload.mask_image_id)) if payload.mask_image_id else None
     try:
@@ -205,6 +209,7 @@ def generate_mv_asset_image(
     prompt: str,
     aspect_ratio: str = "16:9",
     session_title: str = "MV Factory 素材",
+    image_model: str = "",
 ) -> GeneratedImage | None:
     """Reusable hook called by the MV Factory hybrid pipeline to generate scene backdrop/cover assets."""
     if not is_image_provider_configured() or settings.APP_ENV == "test":
@@ -219,7 +224,7 @@ def generate_mv_asset_image(
         db.commit()
     request = ImageGenerationRequest(
         prompt=prompt,
-        model=settings.GPT_IMAGE_MODEL,
+        model=image_model.strip() or settings.GPT_IMAGE_MODEL,
         size=size_map.get(aspect_ratio, "1536x1024"),
         quality="medium",
         output_format="png",

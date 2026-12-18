@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
 # ---------- Auth & Uploads ----------
@@ -89,10 +93,22 @@ class StylePalette(BaseModel):
     accent: str = "#F59E0B"
     text: str = "#F8FAFC"
 
+    @field_validator("background", "primary", "secondary", "accent", "text")
+    @classmethod
+    def _validate_hex(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not HEX_COLOR_RE.fullmatch(cleaned):
+            raise ValueError(f"色值必须是标准 6 位十六进制颜色，例如 #8B5CF6（当前：{value}）")
+        return cleaned.upper()
+
 
 class StyleTypography(BaseModel):
     font_family: str = "Inter, Noto Sans SC, sans-serif"
-    lyric_style: Literal["kinetic", "minimal", "brutalist", "cinematic_sub", "neon_card"] = "kinetic"
+    lyric_style: str = Field(
+        default="",
+        max_length=500,
+        description="自由描述歌词排版与动效理念；留空则由 AI 根据歌曲故事与情绪完全自主推理",
+    )
     title_weight: int = Field(default=800, ge=300, le=900)
     uppercase: bool = False
 
@@ -101,8 +117,12 @@ class StyleMotionConfig(BaseModel):
     beat_reactivity: float = Field(default=0.75, ge=0.0, le=1.0)
     camera_motion: float = Field(default=0.6, ge=0.0, le=1.0)
     visual_density: float = Field(default=0.65, ge=0.0, le=1.0)
-    transition_style: Literal["flash_cut", "crossfade", "glitch", "zoom_blur", "wipe"] = "zoom_blur"
-    shader_mood: str = "aurora_grid"
+    transition_style: str = Field(
+        default="",
+        max_length=500,
+        description="自由描述镜头与转场语言；留空则由 AI 根据音乐结构完全自主推理",
+    )
+    shader_mood: str = Field(default="", max_length=500)
     spectrum_enabled: bool = True
     particles_enabled: bool = True
 
@@ -183,11 +203,11 @@ class ScenePlan(BaseModel):
     start_sec: float
     end_sec: float
     visual_concept: str
-    background_mode: Literal["shader_code", "particles_code", "geometric_code", "hybrid_ai_image"] = "shader_code"
+    background_mode: str = "procedural_custom"
     image_prompt: str = ""
-    lyric_layout: Literal["center_hero", "kinetic_split", "bottom_cinema", "floating_orbit"] = "center_hero"
-    camera_motion: Literal["pulse_zoom", "slow_pan", "orbit_drift", "beat_shake", "static_focus"] = "pulse_zoom"
-    transition_in: Literal["flash_cut", "crossfade", "glitch", "zoom_blur", "wipe"] = "zoom_blur"
+    lyric_layout: str = ""
+    camera_motion: str = ""
+    transition_in: str = ""
     accent_color: str = "#8B5CF6"
 
 
@@ -223,6 +243,12 @@ class MVJobCreate(BaseModel):
     custom_style: StyleProfileCreate | None = None
     provider_name: str = Field(default="openai")
     model_name: str = Field(default="")
+    reasoning_effort: Literal["low", "medium", "high", "xhigh"] = "high"
+    review_provider_name: str = Field(default="openai")
+    review_model_name: str = Field(default="")
+    review_reasoning_effort: Literal["low", "medium", "high", "xhigh"] = "medium"
+    image_model_name: str = Field(default="")
+    selected_skills: list[str] = Field(default_factory=list)
 
 
 class MVJob(BaseModel):
@@ -236,14 +262,21 @@ class MVJob(BaseModel):
     style_snapshot: dict[str, Any] = Field(default_factory=dict)
     provider_name: str
     model_name: str
+    review_provider_name: str = "openai"
+    review_model_name: str = ""
+    image_model_name: str = ""
+    selected_skills: list[str] = Field(default_factory=list)
     status: str
     stage_progress: int
     current_message: str
     error_message: str = ""
+    qa_attempts: int = 0
+    cancelled: bool = False
     audio_blueprint: dict[str, Any] = Field(default_factory=dict)
     storyboard: dict[str, Any] = Field(default_factory=dict)
     generated_assets: list[dict[str, Any]] = Field(default_factory=list)
     generated_code_files: list[dict[str, Any]] = Field(default_factory=list)
+    skills_used: list[dict[str, Any]] = Field(default_factory=list)
     qa_report: dict[str, Any] = Field(default_factory=dict)
     output_video_url: str | None = None
     preview_still_urls: list[str] = Field(default_factory=list)
@@ -261,3 +294,115 @@ class RenderCallbackPayload(BaseModel):
     still_paths: list[str] = Field(default_factory=list)
     output_video_path: str = ""
     error_detail: str = ""
+
+
+# ---------- Interactive Multi-Turn Agent Chat & Confirmation ----------
+
+class AgentQuestion(BaseModel):
+    id: str
+    question: str
+    options: list[str] = Field(default_factory=list)
+    allow_custom: bool = True
+
+
+class RequirementCheckItem(BaseModel):
+    id: str
+    label: str
+    status: Literal["pending", "in_progress", "done"] = "pending"
+    detail: str = ""
+
+
+class ProposedMVPlan(BaseModel):
+    title: str = "Untitled MV"
+    artist: str = ""
+    song_confirmed: bool = False
+    song_version: str = ""
+    song_genre: str = ""
+    song_theme: str = ""
+    song_story: str = ""
+    chorus_hook: str = ""
+    style_name: str = ""
+    visual_prompt: str = ""
+    render_mode: Literal["pure_code", "hybrid_image"] = "hybrid_image"
+    aspect_ratio: Literal["16:9", "9:16", "1:1"] = "16:9"
+    fps: Literal[24, 30, 60] = 30
+    lyric_style: str = ""
+    motion_style: str = ""
+    palette: StylePalette = Field(default_factory=StylePalette)
+    beat_reactivity: float = Field(default=0.78, ge=0.0, le=1.0)
+    scenes_outline: list[str] = Field(default_factory=list)
+
+
+class AgentTurnOutput(BaseModel):
+    thinking_steps: list[str] = Field(
+        default_factory=list,
+        description="本轮真实思考链（2~5条简短推理步骤，体现你如何结合上下文分析判断与规划调度）",
+    )
+    requirements_checklist: list[RequirementCheckItem] = Field(
+        default_factory=list,
+        description="可选：当进入 MV 方案筹备时记录当前对齐进度；普通闲聊可留空",
+    )
+    assistant_message: str = Field(description="自然、真诚、使用规范 Markdown 的主回复内容")
+    phase: Literal["chatting", "interviewing", "awaiting_confirmation"] = Field(
+        default="chatting",
+        description="还在自然聊天、分析或确认问题时设为 chatting；只有你判断双方已聊清楚并已写好具体分镜待用户批准执行时，才设为 awaiting_confirmation",
+    )
+    questions: list[AgentQuestion] = Field(
+        default_factory=list,
+        description="可选：仅当有明确选择题可帮用户快速点选时附带；开放聊天或无需选项时留空",
+    )
+    proposed_plan: ProposedMVPlan = Field(
+        default_factory=ProposedMVPlan,
+        description="随对话自然演进的创作方案；未进入分镜阶段时 scenes_outline 保持为空",
+    )
+    memory_notes: list[str] = Field(
+        default_factory=list,
+        description="可选：用户流露出的值得跨会话长期记住的稳定审美/技术偏好（例如：偏好纯代码 16bit 像素风、偏好 16:9 横屏）",
+    )
+
+
+class AgentSessionCreate(BaseModel):
+    prompt: str = Field(min_length=1, max_length=6000)
+    selected_skills: list[str] = Field(default_factory=list)
+    audio_upload_id: UUID | None = None
+    lyrics_text: str = Field(default="", max_length=20000)
+    aspect_ratio: Literal["16:9", "9:16", "1:1"] = "16:9"
+    render_mode: Literal["pure_code", "hybrid_image"] = "hybrid_image"
+    provider_name: str = Field(default="openai")
+    model_name: str = Field(default="")
+    reasoning_effort: Literal["low", "medium", "high", "xhigh"] = "high"
+    review_provider_name: str = Field(default="openai")
+    review_model_name: str = Field(default="")
+    image_model_name: str = Field(default="")
+
+
+class AgentMessageCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=6000)
+    selected_skills: list[str] | None = None
+    audio_upload_id: UUID | None = None
+    lyrics_text: str | None = None
+    provider_name: str | None = None
+    model_name: str | None = None
+    reasoning_effort: Literal["low", "medium", "high", "xhigh"] | None = None
+
+
+class AgentSession(BaseModel):
+    id: UUID
+    title: str
+    phase: str
+    audio_upload_id: UUID | None = None
+    lyrics_text: str = ""
+    selected_skills: list[str] = Field(default_factory=list)
+    provider_name: str
+    model_name: str
+    review_provider_name: str = "openai"
+    review_model_name: str = ""
+    image_model_name: str = ""
+    messages: list[dict[str, Any]] = Field(default_factory=list)
+    pending_questions: list[dict[str, Any]] = Field(default_factory=list)
+    proposed_plan: dict[str, Any] = Field(default_factory=dict)
+    context_meta: dict[str, Any] = Field(default_factory=dict)
+    skills_loaded: list[dict[str, Any]] = Field(default_factory=list)
+    launched_job_id: UUID | None = None
+    created_at: datetime
+    updated_at: datetime
