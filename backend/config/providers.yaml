@@ -1,0 +1,52 @@
+default_provider: openai
+review_provider: openai
+
+network:
+  access: enabled
+
+features:
+  goals: true
+
+providers:
+  openai:
+    display_name: OpenAI
+    adapter: openai_compatible
+    wire_api: responses
+    path_prefix: "v1"
+    api_key_env: OPENAI_API_KEY
+    base_url_env: OPENAI_BASE_URL
+    model_env: OPENAI_MODEL
+    review_model_env: OPENAI_REVIEW_MODEL
+    reasoning_effort_env: OPENAI_REASONING_EFFORT
+    disable_response_storage_env: OPENAI_DISABLE_RESPONSE_STORAGE
+    capabilities:
+      - structured_generation
+      - streaming
+      - reasoning
+      - review
+
+  deepseek:
+    display_name: DeepSeek
+    adapter: openai_compatible
+    wire_api: chat_completions
+    path_prefix: ""
+    api_key_env: DEEPSEEK_API_KEY
+    base_url_env: DEEPSEEK_BASE_URL
+    model_env: DEEPSEEK_MODEL
+    review_model_env: DEEPSEEK_REVIEW_MODEL
+    capabilities:
+      - structured_generation
+      - streaming
+      - reasoning
+
+  gpt_image:
+    display_name: GPT Image 2
+    adapter: openai_image_compatible
+    wire_api: images
+    path_prefix: ""
+    api_key_env: GPT_IMAGE_API_KEY
+    base_url_env: GPT_IMAGE_BASE_URL
+    model_env: GPT_IMAGE_MODEL
+    capabilities:
+      - image_generation
+      - image_edit

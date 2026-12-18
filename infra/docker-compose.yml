@@ -1,0 +1,141 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mv_factory
+      POSTGRES_USER: mvfactory
+      POSTGRES_PASSWORD: mvfactory
+    volumes:
+      - mv_factory_postgres:/var/lib/postgresql/data
+    ports:
+      - "5434:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mvfactory -d mv_factory"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - mv_factory_redis:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: mvfactory
+      RABBITMQ_DEFAULT_PASS: mvfactory
+    volumes:
+      - mv_factory_rabbitmq:/var/lib/rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 8s
+      timeout: 5s
+      retries: 12
+
+  backend:
+    restart: unless-stopped
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://mvfactory:mvfactory@postgres:5432/mv_factory
+      LANGGRAPH_CHECKPOINT_URL: postgresql://mvfactory:mvfactory@postgres:5432/mv_factory
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://mvfactory:mvfactory@rabbitmq:5672/
+      QUEUE_DISPATCH_MODE: rabbitmq
+    volumes:
+      - ../workspace:/factory/workspace
+      - ../renderer/src/generated:/factory/renderer/src/generated
+      - ../backend/logs:/factory/backend/logs
+    ports:
+      - "8002:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  factory-worker:
+    restart: unless-stopped
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "workers.factory_worker"]
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://mvfactory:mvfactory@postgres:5432/mv_factory
+      LANGGRAPH_CHECKPOINT_URL: postgresql://mvfactory:mvfactory@postgres:5432/mv_factory
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://mvfactory:mvfactory@rabbitmq:5672/
+      QUEUE_DISPATCH_MODE: rabbitmq
+    volumes:
+      - ../workspace:/factory/workspace
+      - ../renderer/src/generated:/factory/renderer/src/generated
+      - ../backend/logs:/factory/backend/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  render-worker:
+    restart: unless-stopped
+    build:
+      context: ..
+      dockerfile: renderer/Dockerfile
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://mvfactory:mvfactory@rabbitmq:5672/
+      WORKSPACE_DIR: /factory/workspace
+      GENERATED_DIR: /factory/renderer/src/generated
+    volumes:
+      - ../workspace:/factory/workspace
+      - ../renderer/src/generated:/factory/renderer/src/generated
+    depends_on:
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  frontend:
+    restart: unless-stopped
+    build:
+      context: ..
+      dockerfile: frontend/Dockerfile
+      args:
+        BACKEND_INTERNAL_URL: http://backend:8000
+    ports:
+      - "3001:3000"
+    depends_on:
+      - backend
+
+volumes:
+  mv_factory_postgres:
+  mv_factory_redis:
+  mv_factory_rabbitmq:
