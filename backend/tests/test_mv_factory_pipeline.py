@@ -303,19 +303,68 @@ def test_full_mv_factory_architecture_and_validations():
                                 "args": {
                                     "title": "去北极忘记你",
                                     "artist": "Gareth.T",
+                                    "duration_sec": 251.2,
                                     "song_confirmed": True,
-                                    "song_genre": "氛围感伤流行 / R&B",
-                                    "song_story": "从站在伞下带着冻伤回忆过去，一路走向极夜冰原完成体面而清醒的告别。",
+                                    "story_confirmed": True,
+                                    "song_genre": "松弛轻快 R&B / Funk 反差情歌",
+                                    "song_story": "从站在伞下带着冻伤回忆过去，用轻快松弛的自嘲一路飞向北极点，却发现往南看回去所有方向都是回望。",
                                     "style_name": "极夜冰裂手写诗篇",
                                     "visual_prompt": "冰蓝雪雾、伞下微弱暖光残留与副歌极光冰裂分形",
                                     "lyric_style": "纤细衬线体如呵出的白雾渐现，重拍瞬间沿冰裂纹拆解飘散",
                                     "motion_style": "主歌长镜头匀速缓推，副歌随低频鼓点极光横扫切换",
                                     "render_mode": "pure_code",
                                     "aspect_ratio": "16:9",
-                                    "scenes_outline": [
-                                        "01 Intro · 伞下路人剪影与冻伤暖色残光",
-                                        "02 Verse · 极夜雪原慢推与白雾衬线歌词",
-                                        "03 Chorus · 冰裂分形与极光横扫爆发",
+                                    "timeline_storyboard": [
+                                        {
+                                            "scene_id": "scene_01",
+                                            "section_label": "Intro",
+                                            "title": "雨夜伞下与航线起飞",
+                                            "start_sec": 0.0,
+                                            "end_sec": 18.6,
+                                            "lyric_range": "前奏氛围铺垫 → 站在伞下看着多少路人甲乙",
+                                            "visual_design": "深蓝雨幕与极地纬度坐标线随鼓点缓缓浮现",
+                                            "keyframes": [
+                                                {
+                                                    "time_sec": 0.0,
+                                                    "visual_moment": "黑屏微光亮起，北纬刻度尺与曲名浮现",
+                                                    "lyric_cue": "前奏第一拍",
+                                                },
+                                                {
+                                                    "time_sec": 18.5,
+                                                    "visual_moment": "雨伞轮廓收拢，冻伤暖橙光斑点亮第一句歌词",
+                                                    "lyric_cue": "站在伞下看着多少路人甲乙",
+                                                },
+                                            ],
+                                            "transition_in": "00:00.0 由深海蓝暗场渐显入画",
+                                            "transition_out": "00:18.6 随人声第一字轻拍切入主歌",
+                                            "camera_motion": "匀速极慢推镜",
+                                            "lyric_design": "极细衬线白雾浮现",
+                                        },
+                                        {
+                                            "scene_id": "scene_02",
+                                            "section_label": "Verse & Chorus",
+                                            "title": "冷词暖律的极地错别字",
+                                            "start_sec": 18.6,
+                                            "end_sec": 251.2,
+                                            "lyric_range": "我们像个错别字 → 往南看回去",
+                                            "visual_design": "Funk 律动坐标脉冲与朱红校对符号错位动画",
+                                            "keyframes": [
+                                                {
+                                                    "time_sec": 41.4,
+                                                    "visual_moment": "距离标尺拉远至 1km 刻线并抖动",
+                                                    "lyric_cue": "但也许你嫌一公里还是太接近呢",
+                                                },
+                                                {
+                                                    "time_sec": 78.0,
+                                                    "visual_moment": "“我们像个错别字”中的“们”字掉落基线化作单数“我”",
+                                                    "lyric_cue": "我们像个错别字",
+                                                },
+                                            ],
+                                            "transition_in": "00:18.6 随低频贝斯律动平滑推入",
+                                            "transition_out": "04:11.2 极地罗盘指针归零渐隐收尾",
+                                            "camera_motion": "随贝斯弹性律动微幅呼吸",
+                                            "lyric_design": "错别字单字掉落基线动画",
+                                        },
                                     ],
                                     "ready_for_approval": True,
                                 },
@@ -351,8 +400,10 @@ def test_full_mv_factory_architecture_and_validations():
                 "query": query,
                 "track": "去北极忘记你",
                 "artist": "Gareth.T",
-                "summary": "《去北极忘记你》— Gareth.T（已获取完整歌词与制作信息）",
-                "raw": "曲目：《去北极忘记你》 | 原唱：Gareth.T | 作词：易家扬 | 歌词：站在伞下看着多少路人甲乙 / 带着冻伤想想过去不过如此而已",
+                "duration_sec": 251.18,
+                "synced_lyrics": "[00:18.56] 站在伞下看着多少路人甲乙\n[00:21.48] 带着冻伤想想过去不过如此而已\n[00:41.40] 你别怕我只会在老远里想念了",
+                "summary": "《去北极忘记你》— Gareth.T（已获取 带时间轴歌词 + 04:11.2 + 5 条联网解析）",
+                "raw": "曲目：《去北极忘记你》 | 原唱：Gareth.T | 总时长：251.2s (04:11.2) | [00:18.56] 站在伞下看着多少路人甲乙",
             }
 
         agent_chat_mod._build_orchestrator_chat_model = fake_model_builder
@@ -388,8 +439,14 @@ def test_full_mv_factory_architecture_and_validations():
             assert r1.status_code == 200
             assert r1.json()["phase"] == "awaiting_confirmation"
             assert r1.json()["proposed_plan"]["artist"] == "Gareth.T"
+            assert r1.json()["proposed_plan"]["story_confirmed"] is True
             assert "白雾" in r1.json()["proposed_plan"]["lyric_style"]
-            assert len(r1.json()["proposed_plan"]["scenes_outline"]) == 3
+            tl = r1.json()["proposed_plan"]["timeline_storyboard"]
+            assert len(tl) == 2
+            assert tl[0]["timecode_range"] == "00:00.0 - 00:18.6"
+            assert len(tl[0]["keyframes"]) == 2
+            assert tl[0]["keyframes"][1]["timecode"] == "00:18.5"
+            assert len(r1.json()["proposed_plan"]["scenes_outline"]) == 2
             assert len(captured_contexts) == 2
             turn2_joined = "\n".join(str(m.content) for m in captured_contexts[1])
             assert "用户偏好完全由代码推理生成的原创 16:9 视觉" in str(captured_contexts[1][0].content)

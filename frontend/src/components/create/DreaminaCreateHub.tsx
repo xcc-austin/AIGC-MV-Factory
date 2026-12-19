@@ -1167,8 +1167,33 @@ export const DreaminaCreateHub: React.FC<Props> = ({
               ))}
           </div>
 
-          {/* Antigravity-Style Live Requirement Alignment Checklist */}
-          <AgentRequirementsStrip items={liveChecklist} />
+          {/* 3-Stage Director Workflow Strip (Story -> Timeline Storyboard -> Final Clarification) */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10.5px]">
+            {(() => {
+              const hasTimeline = Boolean((plan.timeline_storyboard && plan.timeline_storyboard.length > 0) || (plan.scenes_outline && plan.scenes_outline.length > 0));
+              const storyDone = Boolean(plan.story_confirmed || hasTimeline || headerPhase === "launched");
+              const timelineDone = Boolean(hasTimeline || headerPhase === "launched");
+              const launchDone = headerPhase === "launched";
+              const stages = [
+                {
+                  id: "story",
+                  label: "① 故事与意境澄清",
+                  status: storyDone ? "done" : "in_progress",
+                },
+                {
+                  id: "timeline",
+                  label: "② 时间轴分镜 · 转场 · 关键帧",
+                  status: timelineDone ? "done" : storyDone ? "in_progress" : "pending",
+                },
+                {
+                  id: "clarify",
+                  label: "③ 最终澄清并执行",
+                  status: launchDone ? "done" : headerPhase === "awaiting_confirmation" ? "in_progress" : "pending",
+                },
+              ];
+              return <AgentRequirementsStrip items={liveChecklist.length > 0 ? liveChecklist : stages} />;
+            })()}
+          </div>
         </div>
 
         {/* Dedicated Independent Message Scroll Area (NEVER overlaps bottom composer!) */}
@@ -1285,7 +1310,97 @@ export const DreaminaCreateHub: React.FC<Props> = ({
                             ) : null}
                           </div>
 
-                          {plan.scenes_outline && plan.scenes_outline.length > 0 ? (
+                          {plan.timeline_storyboard && plan.timeline_storyboard.length > 0 ? (
+                            <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+                              {plan.timeline_storyboard.map((sc, i) => {
+                                const tcRange =
+                                  sc.timecode_range ||
+                                  `${Math.floor(sc.start_sec / 60)
+                                    .toString()
+                                    .padStart(2, "0")}:${(sc.start_sec % 60).toFixed(1).padStart(4, "0")} - ${Math.floor(
+                                    sc.end_sec / 60,
+                                  )
+                                    .toString()
+                                    .padStart(2, "0")}:${(sc.end_sec % 60).toFixed(1).padStart(4, "0")}`;
+                                return (
+                                  <div
+                                    key={sc.scene_id || i}
+                                    className="rounded-xl bg-slate-50/90 border border-slate-200/75 p-3 space-y-2"
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <span className="px-2 py-0.5 rounded-md bg-sky-600 text-white font-mono text-[10.5px] font-semibold shrink-0">
+                                          {tcRange}
+                                        </span>
+                                        <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200/80 text-[10px] font-medium shrink-0">
+                                          {sc.section_label || `幕 ${i + 1}`}
+                                        </span>
+                                        <span className="text-xs font-semibold text-slate-900 truncate">
+                                          {sc.title}
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    {sc.lyric_range ? (
+                                      <div className="text-[11px] text-sky-700/90 bg-sky-50/60 border border-sky-100 rounded-lg px-2.5 py-1">
+                                        ♪ {sc.lyric_range}
+                                      </div>
+                                    ) : null}
+
+                                    <p className="text-[11.5px] text-slate-700 leading-relaxed">{sc.visual_design}</p>
+
+                                    {(sc.camera_motion || sc.lyric_design) ? (
+                                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10.5px] text-slate-500">
+                                        {sc.camera_motion ? <span>运镜：{sc.camera_motion}</span> : null}
+                                        {sc.lyric_design ? <span>歌词动效：{sc.lyric_design}</span> : null}
+                                      </div>
+                                    ) : null}
+
+                                    {sc.keyframes && sc.keyframes.length > 0 ? (
+                                      <div className="space-y-1 pt-1 border-t border-slate-200/60">
+                                        <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
+                                          时间轴关键帧卡点 ({sc.keyframes.length})
+                                        </div>
+                                        <div className="space-y-1">
+                                          {sc.keyframes.map((kf, kIdx) => (
+                                            <div
+                                              key={kIdx}
+                                              className="flex items-start gap-2 text-[11px] bg-white rounded-lg border border-slate-200/70 px-2.5 py-1.5"
+                                            >
+                                              <span className="font-mono text-[10px] font-semibold text-sky-700 bg-sky-50 border border-sky-200/70 px-1.5 py-0.2 rounded shrink-0 mt-0.5">
+                                                ◆ {kf.timecode || `${kf.time_sec}s`}
+                                              </span>
+                                              <div className="min-w-0 flex-1 leading-snug">
+                                                <span className="text-slate-800">{kf.visual_moment}</span>
+                                                {kf.lyric_cue ? (
+                                                  <span className="text-slate-400"> · 「{kf.lyric_cue}」</span>
+                                                ) : null}
+                                              </div>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    ) : null}
+
+                                    {(sc.transition_in || sc.transition_out) ? (
+                                      <div className="flex flex-wrap items-center gap-2 pt-1 text-[10.5px] text-slate-600">
+                                        {sc.transition_in ? (
+                                          <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200/80">
+                                            ⇄ 入场：{sc.transition_in}
+                                          </span>
+                                        ) : null}
+                                        {sc.transition_out ? (
+                                          <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200/80">
+                                            ⇄ 出场：{sc.transition_out}
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                    ) : null}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : plan.scenes_outline && plan.scenes_outline.length > 0 ? (
                             <div className="space-y-1.5 rounded-xl bg-slate-50/80 border border-slate-100 p-3 text-xs text-slate-700">
                               {plan.scenes_outline.map((line, i) => (
                                 <div key={i} className="flex items-center gap-2">
@@ -1326,11 +1441,11 @@ export const DreaminaCreateHub: React.FC<Props> = ({
                                 className="seed-btn px-5 py-2 rounded-full text-xs font-semibold inline-flex items-center gap-1.5"
                               >
                                 {confirming ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                                批准分镜并启动执行
+                                批准时间轴分镜并启动执行
                               </button>
                             </div>
                             <p className="text-[10.5px] text-slate-400">
-                              如需调整任意一幕分镜、节奏或风格，直接在下方输入框告诉我即可继续迭代
+                              请做最后澄清确认：如需微调任意时间码、关键帧画面或转场切点，直接在下方留言即可继续修改
                             </p>
                         </div>
                       ) : null}

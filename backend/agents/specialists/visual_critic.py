@@ -90,7 +90,7 @@ def build_visual_critic_agent(chat_model: Any, *, system_prompt: str):
         system_prompt=system_prompt,
         context_schema=VisualCriticContext,
         response_format=ToolStrategy(VisualQAReport),
-        middleware=build_specialist_middleware(run_limit=4, max_tool_retries=1),
+        middleware=build_specialist_middleware(run_limit=8, max_tool_retries=1),
         name="visual_critic_agent",
     )
 

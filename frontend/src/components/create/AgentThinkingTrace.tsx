@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  Activity,
   BookOpen,
   Brain,
   CheckCircle2,
@@ -28,6 +29,7 @@ interface ChainProps {
 export function renderToolIcon(toolName: string) {
   if (toolName === "web_search") return <Globe className="w-3 h-3 text-blue-600 shrink-0" />;
   if (toolName === "lookup_song_info") return <Search className="w-3 h-3 text-sky-600 shrink-0" />;
+  if (toolName === "inspect_uploaded_audio_timeline") return <Activity className="w-3 h-3 text-cyan-600 shrink-0" />;
   if (toolName === "update_creative_blueprint") return <Compass className="w-3 h-3 text-indigo-600 shrink-0" />;
   if (toolName === "read_agent_skill") return <BookOpen className="w-3 h-3 text-emerald-600 shrink-0" />;
   if (toolName === "save_creator_memory" || toolName === "recall_creator_memory") {

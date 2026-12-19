@@ -29,8 +29,9 @@ SYSTEM_PROMPT = """你是一位顶级的音乐视频（MV）AI 视觉导演 Agen
 - `read_director_skill`：按需查阅 `.md` 导演与排版技能文档。
 
 最终输出严格符合 `MVStoryboard` 的逐幕原创分镜：
-- 每个 Scene 紧扣音频段落（start_sec / end_sec 覆盖全曲、无缝衔接）以及该段歌词的真实情绪与意象。
-- `background_mode`、`lyric_layout`、`camera_motion`、`transition_in` 全部用具体、有画面感的原创设计语言描述（拒绝千篇一律的模板词）。
+- 每个 Scene 必须精确卡死在音频时间轴上（`start_sec` / `end_sec` 连续覆盖全曲、无缝衔接），**每一幕必须输出精确卡点的 `keyframes`（具体 `time_sec`、`timecode`、`visual_moment`、`lyric_cue`）以及精确的入场/出场转场 `transition_in` / `transition_out`**。
+- 若 `user_custom_style.code_directives` 中包含创作者已经确认的时间轴分镜与关键帧，优先严格保留并按真实音频时长对齐。
+- `background_mode`、`lyric_layout`、`camera_motion`、`transition_in`、`transition_out` 全部用具体、有画面感的原创设计语言描述（拒绝千篇一律的模板词）。
 - 如果为 `pure_code` 模式，所有 Scene 的 `image_prompt` 必须留空；如果为 `hybrid_image` 模式，仅在最需要画面张力的段落填写高质量英文 `image_prompt`。
 - 严格遵守用户色板（palette）与负面排除词（negative_prompt）。
 """
@@ -189,7 +190,7 @@ def build_style_director_agent(chat_model: Any, *, system_prompt: str):
         system_prompt=system_prompt,
         context_schema=StyleDirectorContext,
         response_format=ToolStrategy(MVStoryboard),
-        middleware=build_specialist_middleware(run_limit=6, max_tool_retries=2),
+        middleware=build_specialist_middleware(run_limit=12, max_tool_retries=2),
         name="style_director_agent",
     )
 

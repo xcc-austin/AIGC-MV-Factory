@@ -25,12 +25,14 @@ from domain.schemas import ProposedMVPlan
 from .tools import ORCHESTRATOR_AGENT_TOOLS, OrchestratorRuntimeContext, sanitize_palette
 
 
-MAX_MODEL_CALLS_PER_TURN = 7
+MAX_MODEL_CALLS_PER_TURN = 16
+_LIMIT_EXCEEDED_PREFIX = "Model call limits exceeded"
 
 _TOOL_START_LABELS: dict[str, str] = {
-    "lookup_song_info": "正在检索曲库、完整歌词与联网乐评...",
-    "web_search": "正在实时联网搜索背景资料...",
-    "update_creative_blueprint": "正在同步原创 MV 创作蓝图...",
+    "lookup_song_info": "正在检索曲库、带时间轴歌词与联网乐评...",
+    "web_search": "正在实时联网搜索创作背景与曲风资料...",
+    "inspect_uploaded_audio_timeline": "正在解析上传音频的精确 BPM 与段落时间轴...",
+    "update_creative_blueprint": "正在同步原创 MV 蓝图与时间轴分镜...",
     "offer_quick_options": "正在整理快捷选择项...",
     "read_agent_skill": "正在查阅 Markdown 创作技能...",
     "save_creator_memory": "正在写入创作者长期记忆...",
@@ -68,9 +70,14 @@ def dynamic_orchestrator_prompt(request: ModelRequest) -> str:
             if fact and fact not in memory_facts:
                 memory_facts.append(fact)
 
+    compact_plan = dict(ctx.plan_state or {})
+    if compact_plan.get("synced_lyrics_lrc"):
+        lrc_lines = [l for l in str(compact_plan["synced_lyrics_lrc"]).splitlines() if l.strip()]
+        compact_plan["synced_lyrics_lrc"] = f"<已同步 {len(lrc_lines)} 行带精确 [mm:ss.xxx] 时间码歌词>"
+
     context_lines = [
-        f"音频文件状态：{ctx.audio_context or '暂未上传音频（不影响先聊构想与写分镜）'}",
-        f"当前创作蓝图：{json.dumps(ctx.plan_state, ensure_ascii=False)}",
+        f"音频文件状态：{ctx.audio_context or '暂未上传音频（不影响先聊故事与按真实 LRC 时间轴写分镜）'}",
+        f"当前创作蓝图：{json.dumps(compact_plan, ensure_ascii=False)}",
     ]
     sections = [
         ctx.system_prompt,
@@ -152,7 +159,7 @@ def _assemble_run_result(
         if r_text and r_text not in reasoning_chunks:
             reasoning_chunks.append(r_text)
         text = str(msg.content or "").strip()
-        if not text:
+        if not text or text.startswith(_LIMIT_EXCEEDED_PREFIX):
             continue
         is_last = idx == len(turn_ai_msgs) - 1
         if is_last or len(text) >= 120:
@@ -166,7 +173,10 @@ def _assemble_run_result(
     if not reasoning_chunks and streamed_reasoning_fallback.strip():
         reasoning_chunks.append(streamed_reasoning_fallback.strip())
 
-    assistant_message = "\n\n".join(final_chunks).strip() or streamed_text_fallback.strip()
+    clean_stream_fallback = (
+        "" if streamed_text_fallback.strip().startswith(_LIMIT_EXCEEDED_PREFIX) else streamed_text_fallback.strip()
+    )
+    assistant_message = "\n\n".join(final_chunks).strip() or clean_stream_fallback
     if not assistant_message:
         raise RuntimeError("模型未返回文本内容，请重试或切换其他在线模型")
 
@@ -176,12 +186,14 @@ def _assemble_run_result(
             "palette": sanitize_palette(runtime_ctx.plan_state.get("palette")),
         }
     )
-    if runtime_ctx.ready_for_approval and validated_plan.scenes_outline and not runtime_ctx.pending_questions:
+    has_storyboard = bool(validated_plan.timeline_storyboard or validated_plan.scenes_outline)
+    if runtime_ctx.ready_for_approval and has_storyboard and not runtime_ctx.pending_questions:
         phase = "awaiting_confirmation"
     else:
         phase = "chatting"
         if not runtime_ctx.ready_for_approval:
             validated_plan.scenes_outline = []
+            validated_plan.timeline_storyboard = []
 
     return OrchestratorRunResult(
         assistant_message=assistant_message,
@@ -319,7 +331,7 @@ def stream_orchestrator_agent(
                     }
 
             t_delta = str(msg_chunk.content or "")
-            if t_delta:
+            if t_delta and not t_delta.startswith(_LIMIT_EXCEEDED_PREFIX):
                 step_text_buf += t_delta
                 all_streamed_text += t_delta
                 yield {"event": "text_delta", "delta": t_delta}
@@ -342,6 +354,31 @@ def stream_orchestrator_agent(
 
     snapshot = agent.get_state(config)
     final_state = dict(snapshot.values or {}) if snapshot else {}
+    # If ModelCallLimitMiddleware ended the run before a final text reply, synthesize one gracefully without tools
+    all_msgs = list(final_state.get("messages") or [])
+    if all_msgs and isinstance(all_msgs[-1], AIMessage) and str(all_msgs[-1].content or "").startswith(_LIMIT_EXCEEDED_PREFIX):
+        trimmed_msgs = [
+            m
+            for m in all_msgs
+            if not (isinstance(m, AIMessage) and str(m.content or "").startswith(_LIMIT_EXCEEDED_PREFIX))
+        ]
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        synth_msgs = [
+            SystemMessage(content=runtime_ctx.system_prompt),
+            *trimmed_msgs[-12:],
+            HumanMessage(content="请基于上面已经检索到的所有信息，停止继续调用工具，直接用清晰自然的中文 Markdown 向创作者给出完整回复。"),
+        ]
+        synth_text = ""
+        for chunk in chat_model.stream(synth_msgs):
+            delta = str(getattr(chunk, "content", "") or "")
+            if delta:
+                synth_text += delta
+                yield {"event": "text_delta", "delta": delta}
+        if synth_text.strip():
+            all_streamed_text = synth_text.strip()
+            final_state = {**final_state, "messages": [*trimmed_msgs, AIMessage(content=synth_text.strip())]}
+
     result = _assemble_run_result(
         final_state=final_state,
         runtime_ctx=runtime_ctx,

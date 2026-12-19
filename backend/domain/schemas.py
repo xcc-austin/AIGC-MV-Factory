@@ -196,6 +196,29 @@ class AudioBlueprint(BaseModel):
     lyrics: list[LyricLine] = Field(default_factory=list)
 
 
+class TimelineKeyframe(BaseModel):
+    time_sec: float = Field(ge=0.0, description="关键帧精确时间点（秒）")
+    timecode: str = Field(default="", description="MM:SS.s 时间码，如 00:18.5")
+    visual_moment: str = Field(description="该时间点画面定格、变化或情绪爆发的关键帧设计")
+    lyric_cue: str = Field(default="", description="对应卡点的歌词或重拍线索")
+
+
+class TimelineSceneDraft(BaseModel):
+    scene_id: str = Field(default="scene_01")
+    section_label: str = Field(default="", description="段落标签，如 Intro / Verse 1 / Chorus 1 / Bridge / Outro")
+    title: str = Field(description="本幕标题")
+    start_sec: float = Field(ge=0.0, description="精确起始时间（秒）")
+    end_sec: float = Field(ge=0.0, description="精确结束时间（秒）")
+    timecode_range: str = Field(default="", description="例如 00:00.0 - 00:18.5")
+    lyric_range: str = Field(default="", description="本幕覆盖的关键歌词")
+    visual_design: str = Field(description="本幕核心画面意象、构图与原创动效设计")
+    keyframes: list[TimelineKeyframe] = Field(default_factory=list, description="本幕卡在精确时间点上的 1~3 个关键帧")
+    transition_in: str = Field(default="", description="入场转场及精确时间卡点说明")
+    transition_out: str = Field(default="", description="出场转场及精确时间卡点说明")
+    camera_motion: str = Field(default="", description="本幕原创运镜节奏")
+    lyric_design: str = Field(default="", description="本幕原创动态歌词排版与动效")
+
+
 class ScenePlan(BaseModel):
     scene_id: str
     section_label: str
@@ -208,6 +231,8 @@ class ScenePlan(BaseModel):
     lyric_layout: str = ""
     camera_motion: str = ""
     transition_in: str = ""
+    transition_out: str = ""
+    keyframes: list[TimelineKeyframe] = Field(default_factory=list)
     accent_color: str = "#8B5CF6"
 
 
@@ -315,12 +340,15 @@ class RequirementCheckItem(BaseModel):
 class ProposedMVPlan(BaseModel):
     title: str = "Untitled MV"
     artist: str = ""
+    duration_sec: float = Field(default=0.0, ge=0.0)
     song_confirmed: bool = False
+    story_confirmed: bool = False
     song_version: str = ""
     song_genre: str = ""
     song_theme: str = ""
     song_story: str = ""
     chorus_hook: str = ""
+    synced_lyrics_lrc: str = ""
     style_name: str = ""
     visual_prompt: str = ""
     render_mode: Literal["pure_code", "hybrid_image"] = "hybrid_image"
@@ -331,6 +359,7 @@ class ProposedMVPlan(BaseModel):
     palette: StylePalette = Field(default_factory=StylePalette)
     beat_reactivity: float = Field(default=0.78, ge=0.0, le=1.0)
     scenes_outline: list[str] = Field(default_factory=list)
+    timeline_storyboard: list[TimelineSceneDraft] = Field(default_factory=list)
 
 
 class AgentTurnOutput(BaseModel):

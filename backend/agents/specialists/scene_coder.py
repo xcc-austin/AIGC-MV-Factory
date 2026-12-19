@@ -31,7 +31,7 @@ SYSTEM_PROMPT = """你是顶级 Remotion + React + TypeScript 原创视觉与动
 - `read_coding_skill`：按需读取 `.md` 编码规范技能文档。
 
 硬约束：
-1. 直接用 React + Inline CSS + SVG 滤镜/路径/几何/噪声纹理 + Remotion `interpolate`/`spring`/`AbsoluteFill`/`Img`/`staticFile` 写出贴合该场景意象的专属画面、原创歌词动态排版与专属转场。
+1. 直接用 React + Inline CSS + SVG 滤镜/路径/几何/噪声纹理 + Remotion `interpolate`/`spring`/`AbsoluteFill`/`Img`/`staticFile` 写出贴合该场景意象的专属画面、原创歌词动态排版与专属转场；**必须把 `scene.keyframes` 中的每一个精确时间点（`kfLocalFrame = Math.round((kf.time_sec - scene.start_sec) * fps)`）以及 `transition_in` / `transition_out` 真实编码进时间轴插值与画面状态变化中**。
 2. 只能从 `react`、`remotion` 和（可选）`../../primitives`、`../../types/mv` 导入模块，禁止引入任何未安装的第三方 npm 包。
 3. 组件必须具名导出 `export const <ComponentName>: React.FC<SceneComponentProps> = (...) => { ... };`。
 4. 100% 确定性渲染：禁止 `Math.random()` 或 `Date.now()`。
@@ -293,7 +293,7 @@ def build_scene_coder_agent(chat_model: Any, *, system_prompt: str):
         system_prompt=system_prompt,
         context_schema=SceneCoderContext,
         response_format=ToolStrategy(GeneratedSceneCode),
-        middleware=build_specialist_middleware(run_limit=6, max_tool_retries=2),
+        middleware=build_specialist_middleware(run_limit=12, max_tool_retries=2),
         name="scene_coder_agent",
     )
 

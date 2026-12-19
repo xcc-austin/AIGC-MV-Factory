@@ -128,6 +128,29 @@ export interface ImageSession {
   updated_at: string;
 }
 
+export interface TimelineKeyframe {
+  time_sec: number;
+  timecode?: string;
+  visual_moment: string;
+  lyric_cue?: string;
+}
+
+export interface TimelineSceneDraft {
+  scene_id: string;
+  section_label: string;
+  title: string;
+  start_sec: number;
+  end_sec: number;
+  timecode_range?: string;
+  lyric_range?: string;
+  visual_design: string;
+  keyframes?: TimelineKeyframe[];
+  transition_in?: string;
+  transition_out?: string;
+  camera_motion?: string;
+  lyric_design?: string;
+}
+
 export interface ScenePlan {
   scene_id: string;
   section_label: string;
@@ -140,6 +163,8 @@ export interface ScenePlan {
   lyric_layout: string;
   camera_motion: string;
   transition_in: string;
+  transition_out?: string;
+  keyframes?: TimelineKeyframe[];
   accent_color: string;
 }
 
@@ -212,12 +237,15 @@ export interface AgentQuestion {
 export interface ProposedMVPlan {
   title?: string;
   artist?: string;
+  duration_sec?: number;
   song_confirmed?: boolean;
+  story_confirmed?: boolean;
   song_version?: string;
   song_genre?: string;
   song_theme?: string;
   song_story?: string;
   chorus_hook?: string;
+  synced_lyrics_lrc?: string;
   style_name?: string;
   visual_prompt?: string;
   render_mode?: "pure_code" | "hybrid_image";
@@ -228,6 +256,7 @@ export interface ProposedMVPlan {
   palette?: StylePalette;
   beat_reactivity?: number;
   scenes_outline?: string[];
+  timeline_storyboard?: TimelineSceneDraft[];
 }
 
 export interface AgentToolTrace {

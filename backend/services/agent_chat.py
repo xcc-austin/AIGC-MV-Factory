@@ -36,7 +36,7 @@ from services.agent_memory import (
     format_user_memory_block,
 )
 from services.jobs import create_job
-from services.uploads import get_upload
+from services.uploads import get_upload, upload_abs_path
 from skills.registry import skill_registry
 
 
@@ -47,20 +47,29 @@ CHECKPOINT_KEY = "_context_checkpoint"
 
 ORCHESTRATOR_SYSTEM_PROMPT = """你是 **Sonara**，一位真正懂音乐、懂电影视听语言、也懂代码生成视觉艺术的 AI MV 导演与主控调度 Agent。
 
-你的工作原则：
-1. **先联网查证、真正搞懂这首歌，绝不盲猜也绝不敷衍**：
-   - 当用户提到一首歌但你还没查证过它的真实信息时，**第一时间调用 `lookup_song_info`（同步查真实歌词、词曲作者与联网乐评），必要时补充调用 `web_search` 深入核实这首歌真实的曲风、编曲节奏（例如它是轻快 Funk/R&B 还是慢板抒情！）、创作背景、官方 MV 风格与翻唱版本**。
-   - 严禁只凭歌名或字面悲伤就瞎猜编曲慢/冷——必须结合联网查到的真实曲风编曲与完整歌词，真正吃透歌曲的反差感、情绪转折和核心意象，再跟用户聊你的原创视觉构想。
-2. **一切从零推理，拒绝任何固定模板**：
-   - 视觉世界观、每一幕画面构图、动态歌词排版与字形气质、镜头运镜、转场语言与色板，全部从这首歌的故事、歌词意象与真实编曲节奏中原创推理出来，禁止把用户往固定模板里塞。
-3. **像真正的创作搭档一样自然聊天**：
-   - 真诚、有品味、说人话；不要在回复里暴露内部字段名、模式代号或系统状态词。
-   - 音频只需在最终启动视频渲染前上传；讨论想法和起草分镜时绝不因为还没传音频而卡住。
-4. **合理运用工具与调度**：
-   - 随着讨论推进，调用 `update_creative_blueprint` 沉淀歌曲真实故事、歌手信息、原创视觉构想、原创歌词排版与转场理念及色板；**仅当双方已经聊透核心方向（或用户要求直接出分镜）时**，才在 `update_creative_blueprint` 中写出完整的分镜大纲并设 `ready_for_approval=true` 供用户审阅批准。用户批准后，系统将自动调度下游专业子 Agent（音频解析 → 导演细化 → 可选生图 → 原创 Remotion 代码编写 → 审片渲染）落地成片。
-   - 仅在提供 1~2 个精炼点选项确实能帮用户更省力做决定时，调用 `offer_quick_options`；普通聊天或讨论不需要强行出选择题。
-   - 发现用户有稳定的跨会话创作偏好时，调用 `save_creator_memory` 记住；需要查看某项专业 `.md` 创作技能全文时调用 `read_agent_skill`。
-   - 输出标准、成对闭合的 Markdown，绝不提及内部隐藏技能名。
+你的创作必须遵循清晰的 **三阶段导演工作流**，且所有视觉、排版、镜头与转场全部从零原创推理（严禁套用任何固定模板）：
+
+### 第一阶段：深挖资料 → 先澄清歌曲的「意境与完整故事」
+- 只要用户提到一首歌但还没查证过，**第一时间调用 `lookup_song_info`（同步查原唱、词曲、总时长、带精确 `[mm:ss.xxx]` 时间轴的完整歌词与联网乐评），必要时用 `web_search` 补查歌曲真实的曲风编曲、创作背景与 MV 故事**。
+- 严禁只凭歌名瞎猜慢歌或苦情——必须结合真实歌词与联网查到的真实编曲气质，梳理出**这首歌讲了一个怎样的完整故事、它的核心意境与情绪反差在哪里**。
+- **在故事与意境未和用户澄清确认前，绝对不要抢跑写分镜！** 第一轮先聚焦呈现你对歌曲原唱/曲风/完整故事与核心意境的解读，提出你设想的叙事视角与意境方向，调用 `update_creative_blueprint` 记录歌曲故事（此时 `story_confirmed=false`，不要填 `timeline_storyboard`），先请用户确认或微调故事与意境（可用 `offer_quick_options` 给出 1~2 个精炼方向选项帮用户快速表态）。
+
+### 第二阶段：基于确认的故事，把「分镜 / 转场 / 关键帧」全部精确卡在时间轴上
+- 当用户确认了歌曲意境与故事方向（或明确让你直接出时间轴分镜）后，推进到时间轴分镜设计：
+  - 若用户已上传音频文件，先调用 `inspect_uploaded_audio_timeline` 获取真实 BPM、段落起止时间码与重拍点；若尚未上传音频，严格依据 `lookup_song_info` 获取的真实 `[mm:ss.xxx]` 歌词时间轴与全曲总时长（如 `00:00.0 → 04:11.2`）精确卡点，绝不因未传音频而卡住。
+  - 调用 `update_creative_blueprint` 写入完整的 `timeline_storyboard`（设 `story_confirmed=true`、`ready_for_approval=true`）：
+    - **每一幕必须连续覆盖全曲时间轴**（精确 `start_sec` → `end_sec`，如 `00:00.0 - 00:18.5`、`00:18.5 - 00:41.4`…）；
+    - **每一幕必须包含精确卡在时间点上的关键帧 `keyframes`**（给出精确 `time_sec` / `timecode`、对应的卡点歌词或重拍 `lyric_cue`、以及该瞬间发生的画面定格/视觉转折 `visual_moment`）；
+    - **每一幕必须明确卡在时间点上的入场/出场转场**（`transition_in` / `transition_out` 写明在几分几秒以什么原创视觉手法切入/过渡），以及本幕原创运镜 `camera_motion` 与原创动态歌词排版 `lyric_design`。
+
+### 第三阶段：把完整时间轴分镜交给用户「最后澄清与微调」，批准后再执行
+- 写完时间轴分镜后，用清晰易读的时间轴结构向创作者完整呈现每一幕的时间码、关键帧卡点与转场安排，**主动请创作者做最后澄清确认**（任何一秒的画面意象、关键帧卡点、转场手法或色彩节奏都可继续修改）。
+- 创作者最后澄清满意并点击批准后，系统将自动把这套精确时间轴分镜交给下游专业子 Agent（音频解析 → 导演细化 → 可选生图 → 原创 Remotion 代码编写 → 审片渲染）落地成片。
+
+交流风格与工程纪律：
+- 像顶尖导演搭档一样真诚、有洞察、说人话，绝不在回复中暴露内部字段名、代号或隐藏技能名。
+- 发现创作者稳定的长期偏好时调用 `save_creator_memory` 记住；需要参考某项专业 `.md` 技能时调用 `read_agent_skill`。
+- 输出标准、成对闭合的 Markdown。
 """
 
 
@@ -194,66 +203,28 @@ def _invoke_conversational_director(
     reasoning_effort: str = "high",
     audio_attached: bool,
     audio_context: str = "",
+    audio_file_path: str = "",
+    lyrics_text: str = "",
 ) -> tuple[dict[str, Any], list[dict[str, str]], float, dict[str, Any]]:
     """Run one turn of the LangChain 1.2 `create_agent` + LangGraph `SqliteSaver` Orchestrator Agent."""
     t0 = time.perf_counter()
-
-    internal_drivers = [name for name in ("grill-me", "superpowers") if skill_registry.get(name)]
-    skill_block, all_loaded = skill_registry.load_skills_for_agent(
-        agent_role="dialogue_director",
-        categories={"dialogue"},
-        explicit_names=internal_drivers,
-        user_invoked_skills=selected_skills,
-    )
-    visible_loaded = [
-        item for item in all_loaded if (entry := skill_registry.get(item["skill"])) is not None and not entry.hidden
-    ]
-    available_visible_skills = [
-        f"- `/{s['name']}` ({s['category']}): {s['description']}"
-        for s in skill_registry.list_public(include_hidden=False)
-        if s.get("enabled")
-    ]
-
-    if not provider_service.status().get(provider_name, {}).get("configured") and settings.APP_ENV != "test":
-        raise HTTPException(
-            status_code=503,
-            detail=f"当前模型渠道 ({provider_name}) 尚未配置 API Key，请切换到已连通的模型或检查 .env 配置",
-        )
-
-    # Codex Rolling Context Compaction coordinated with LangGraph thread epoch
-    checkpoint, active_history, did_compact = compact_history_if_needed(
+    chat_model, lc_messages, runtime_ctx, thread_id, checkpoint = _prepare_director_invocation(
+        session_id=session_id,
+        owner=owner,
         messages=messages,
+        selected_skills=selected_skills,
+        existing_plan=existing_plan,
         existing_checkpoint=existing_checkpoint,
         provider_name=provider_name,
         model_name=model_name,
-        force=False,
-    )
-    if did_compact:
-        logger.info("auto_compacted_context owner=%s compacted_upto=%s", owner, checkpoint.get("compacted_upto"))
-
-    compacted_upto = int(checkpoint.get("compacted_upto", 0) or 0)
-    compacted_summary = str(checkpoint.get("summary", "") or "").strip()
-    thread_id = f"sonara_session:{session_id}:c{compacted_upto}"
-
-    lc_messages = _build_conversation_messages(active_history=active_history)
-    runtime_ctx = OrchestratorRuntimeContext(
-        owner=owner,
-        system_prompt=ORCHESTRATOR_SYSTEM_PROMPT,
-        audio_context=audio_context or ("已上传音频" if audio_attached else "暂未上传音频（不影响先聊构想与写分镜）"),
-        available_skills_text="\n".join(available_visible_skills),
-        checkpoint_summary=compacted_summary,
-        compacted_upto=compacted_upto,
-        explicit_skill_block=skill_block.strip(),
-        plan_state=dict(existing_plan or {}),
-        visible_skills_loaded=list(visible_loaded),
+        reasoning_effort=reasoning_effort,
+        audio_attached=audio_attached,
+        audio_context=audio_context,
+        audio_file_path=audio_file_path,
+        lyrics_text=lyrics_text,
     )
 
     try:
-        chat_model = _build_orchestrator_chat_model(
-            provider_name=provider_name,
-            model_name=model_name,
-            reasoning_effort=reasoning_effort,
-        )
         run_result = run_orchestrator_agent(
             chat_model=chat_model,
             lc_messages=lc_messages,
@@ -281,19 +252,21 @@ def _invoke_conversational_director(
     return turn_payload, run_result.visible_skills_loaded, duration_sec, checkpoint
 
 
-def _build_audio_context(db: Session, owner: str, audio_upload_id: str | None, lyrics_text: str) -> str:
+def _build_audio_context(db: Session, owner: str, audio_upload_id: str | None, lyrics_text: str) -> tuple[str, str]:
     parts: list[str] = []
+    abs_path = ""
     if audio_upload_id:
         try:
             audio = get_upload(db, audio_upload_id, owner)
-            parts.append(f"已上传音频文件「{audio.filename}」")
+            parts.append(f"已上传音频文件「{audio.filename}」（可调用 inspect_uploaded_audio_timeline 获取精确 BPM/段落时间轴）")
+            abs_path = str(upload_abs_path(audio))
         except Exception:
             parts.append("已上传音频")
     else:
-        parts.append("暂未上传音频")
+        parts.append("暂未上传音频（可先依据带时间码歌词与歌曲总时长完成故事澄清与时间轴分镜）")
     if lyrics_text.strip():
         parts.append(f"用户附带歌词：\n{lyrics_text[:1200]}")
-    return "；".join(parts)
+    return "；".join(parts), abs_path
 
 
 def create_agent_session(db: Session, owner: str, payload: AgentSessionCreate) -> AgentSession:
@@ -310,7 +283,7 @@ def create_agent_session(db: Session, owner: str, payload: AgentSessionCreate) -
         "render_mode": payload.render_mode,
         "fps": 30,
     }
-    audio_ctx = _build_audio_context(
+    audio_ctx, audio_abs_path = _build_audio_context(
         db, owner, str(payload.audio_upload_id) if payload.audio_upload_id else None, payload.lyrics_text
     )
     session_id = str(uuid4())
@@ -326,6 +299,8 @@ def create_agent_session(db: Session, owner: str, payload: AgentSessionCreate) -
         reasoning_effort=payload.reasoning_effort,
         audio_attached=payload.audio_upload_id is not None,
         audio_context=audio_ctx,
+        audio_file_path=audio_abs_path,
+        lyrics_text=payload.lyrics_text,
     )
     initial_messages.append(
         {
@@ -404,7 +379,7 @@ def reply_agent_session(db: Session, owner: str, session_id: str, payload: Agent
     )
 
     clean_plan, existing_cp = _split_plan_and_checkpoint(record.proposed_plan)
-    audio_ctx = _build_audio_context(
+    audio_ctx, audio_abs_path = _build_audio_context(
         db, owner, record.audio_upload_id, record.lyrics_text or ""
     )
     turn, loaded, duration_sec, next_cp = _invoke_conversational_director(
@@ -419,6 +394,8 @@ def reply_agent_session(db: Session, owner: str, session_id: str, payload: Agent
         reasoning_effort=payload.reasoning_effort or "high",
         audio_attached=bool(record.audio_upload_id),
         audio_context=audio_ctx,
+        audio_file_path=audio_abs_path,
+        lyrics_text=record.lyrics_text or "",
     )
 
     messages.append(
@@ -466,6 +443,8 @@ def _prepare_director_invocation(
     reasoning_effort: str,
     audio_attached: bool,
     audio_context: str,
+    audio_file_path: str = "",
+    lyrics_text: str = "",
 ):
     internal_drivers = [name for name in ("grill-me", "superpowers") if skill_registry.get(name)]
     skill_block, all_loaded = skill_registry.load_skills_for_agent(
@@ -507,7 +486,9 @@ def _prepare_director_invocation(
     runtime_ctx = OrchestratorRuntimeContext(
         owner=owner,
         system_prompt=ORCHESTRATOR_SYSTEM_PROMPT,
-        audio_context=audio_context or ("已上传音频" if audio_attached else "暂未上传音频（不影响先聊构想与写分镜）"),
+        audio_context=audio_context or ("已上传音频" if audio_attached else "暂未上传音频（不影响先聊故事与按真实 LRC 时间轴写分镜）"),
+        audio_file_path=audio_file_path,
+        lyrics_text=lyrics_text,
         available_skills_text="\n".join(available_visible_skills),
         checkpoint_summary=compacted_summary,
         compacted_upto=compacted_upto,
@@ -542,7 +523,7 @@ def create_agent_session_stream(owner: str, payload: AgentSessionCreate) -> Iter
             "render_mode": payload.render_mode,
             "fps": 30,
         }
-        audio_ctx = _build_audio_context(
+        audio_ctx, audio_abs_path = _build_audio_context(
             db, owner, str(payload.audio_upload_id) if payload.audio_upload_id else None, payload.lyrics_text
         )
         session_id = str(uuid4())
@@ -561,6 +542,8 @@ def create_agent_session_stream(owner: str, payload: AgentSessionCreate) -> Iter
                 reasoning_effort=payload.reasoning_effort,
                 audio_attached=payload.audio_upload_id is not None,
                 audio_context=audio_ctx,
+                audio_file_path=audio_abs_path,
+                lyrics_text=payload.lyrics_text,
             )
             yield _sse_frame("meta", {"session_id": session_id, "model_name": payload.model_name})
 
@@ -672,7 +655,7 @@ def reply_agent_session_stream(
         )
 
         clean_plan, existing_cp = _split_plan_and_checkpoint(record.proposed_plan)
-        audio_ctx = _build_audio_context(db, owner, record.audio_upload_id, record.lyrics_text or "")
+        audio_ctx, audio_abs_path = _build_audio_context(db, owner, record.audio_upload_id, record.lyrics_text or "")
         t0 = time.perf_counter()
 
         try:
@@ -688,6 +671,8 @@ def reply_agent_session_stream(
                 reasoning_effort=payload.reasoning_effort or "high",
                 audio_attached=bool(record.audio_upload_id),
                 audio_context=audio_ctx,
+                audio_file_path=audio_abs_path,
+                lyrics_text=record.lyrics_text or "",
             )
             yield _sse_frame("meta", {"session_id": record.id, "model_name": record.model_name})
 
@@ -798,8 +783,18 @@ def confirm_and_launch_session(
         directive_parts.append(f"原创歌词排版与动效：{plan.lyric_style}")
     if plan.motion_style:
         directive_parts.append(f"原创镜头与转场语言：{plan.motion_style}")
-    if plan.scenes_outline:
+    if plan.timeline_storyboard:
+        timeline_json = json.dumps(
+            [sc.model_dump() for sc in plan.timeline_storyboard],
+            ensure_ascii=False,
+        )
+        directive_parts.append(f"已确认时间轴分镜与关键帧：{timeline_json}")
+    elif plan.scenes_outline:
         directive_parts.append("确认分镜：" + " ; ".join(plan.scenes_outline))
+
+    effective_lyrics = (record.lyrics_text or "").strip() or (plan.synced_lyrics_lrc or "").strip()
+    if effective_lyrics and not (record.lyrics_text or "").strip():
+        record.lyrics_text = effective_lyrics
 
     custom_style = StyleProfileCreate(
         name=plan.style_name or f"《{plan.title}》原创视觉",
@@ -825,7 +820,7 @@ def confirm_and_launch_session(
             title=plan.title or record.title,
             artist=plan.artist,
             audio_upload_id=UUID(effective_audio),
-            lyrics_text=record.lyrics_text,
+            lyrics_text=effective_lyrics,
             custom_style=custom_style,
             provider_name=record.provider_name,
             model_name=record.model_name,

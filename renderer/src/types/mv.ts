@@ -63,6 +63,13 @@ export interface AudioBlueprint {
   lyrics: LyricLine[];
 }
 
+export interface TimelineKeyframe {
+  time_sec: number;
+  timecode?: string;
+  visual_moment: string;
+  lyric_cue?: string;
+}
+
 export interface ScenePlan {
   scene_id: string;
   section_label: string;
@@ -75,6 +82,8 @@ export interface ScenePlan {
   lyric_layout: string;
   camera_motion: string;
   transition_in: string;
+  transition_out?: string;
+  keyframes?: TimelineKeyframe[];
   accent_color: string;
 }
 
