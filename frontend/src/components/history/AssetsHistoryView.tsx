@@ -426,7 +426,7 @@ export const AssetsHistoryView: React.FC<Props> = ({
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
 
-                  <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[9.5px] font-medium bg-white/92 text-slate-700 shadow-xs">
+                  <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[9.5px] font-medium bg-white/95 text-slate-700 shadow-xs">
                     {img.operation === "edit" ? "图生图/融合" : "文生图"}
                   </span>
 

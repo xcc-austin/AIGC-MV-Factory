@@ -30,6 +30,8 @@ export interface ModelItem {
   tags: string[];
   live?: boolean;
   provider?: string;
+  source?: "user" | "system" | string;
+  vendor?: string;
   connection_type?: "relay" | "official" | string;
   connection_label?: string;
   endpoint_host?: string;
@@ -37,6 +39,10 @@ export interface ModelItem {
 
 export interface LLMProviderModels {
   id: string;
+  user_provider_id?: string;
+  vendor?: string;
+  source?: "user" | "system" | string;
+  is_default?: boolean;
   display_name: string;
   configured: boolean;
   connection_type?: "relay" | "official" | string;
@@ -44,6 +50,52 @@ export interface LLMProviderModels {
   endpoint_host?: string;
   default_model: string;
   models: ModelItem[];
+}
+
+export interface VendorPreset {
+  vendor: string;
+  name: string;
+  category: "official" | "relay" | string;
+  description: string;
+  default_base_url: string;
+  protocol: "openai_compatible" | "openai_responses" | "anthropic" | "openai_image" | string;
+  capability: "llm" | "image" | "both" | string;
+  key_placeholder: string;
+  docs_url: string;
+  default_model: string;
+  models: ModelItem[];
+}
+
+export interface UserProvider {
+  id: string;
+  provider_key: string;
+  vendor: string;
+  display_name: string;
+  protocol: "openai_compatible" | "openai_responses" | "anthropic" | "openai_image" | string;
+  capability: "llm" | "image" | "both" | string;
+  base_url: string;
+  endpoint_host: string;
+  connection_type: "official" | "relay" | string;
+  connection_label: string;
+  has_api_key: boolean;
+  api_key_masked: string;
+  default_model: string;
+  models: ModelItem[];
+  enabled: boolean;
+  is_default: boolean;
+  last_synced_at: string | null;
+  last_test_status: "untested" | "ok" | "error" | string;
+  last_test_message: string;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface UserProviderTestResult {
+  ok: boolean;
+  latency_ms: number;
+  model_count: number;
+  message: string;
+  provider: UserProvider;
 }
 
 export interface ModelCatalog {
@@ -302,6 +354,21 @@ export interface AgentContextMeta {
   can_compact: boolean;
 }
 
+export interface AgentActiveRun {
+  run_id: string;
+  session_id: string;
+  title: string;
+  model_name: string;
+  status: "running" | "completed" | "error" | string;
+  started_at: string;
+  elapsed_sec: number;
+  active_tool?: { tool: string; label: string } | null;
+  tool_count: number;
+  reasoning_chars: number;
+  text_chars: number;
+  text_preview?: string;
+}
+
 export interface AgentSession {
   id: string;
   title: string;
@@ -318,6 +385,7 @@ export interface AgentSession {
   pending_questions: AgentQuestion[];
   proposed_plan: ProposedMVPlan;
   context_meta?: AgentContextMeta;
+  active_run?: AgentActiveRun | null;
   skills_loaded: Array<{ agent?: string; skill: string; version: string; reason: string }>;
   launched_job_id: string | null;
   created_at: string;

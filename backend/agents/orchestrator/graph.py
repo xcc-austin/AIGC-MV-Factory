@@ -59,41 +59,18 @@ class OrchestratorRunResult:
 
 @dynamic_prompt
 def dynamic_orchestrator_prompt(request: ModelRequest) -> str:
-    """LangChain 1.2 @dynamic_prompt middleware assembling live context, LangGraph Store memory & skills."""
+    """
+    Cache-friendly static system prompt prefix for LangChain 1.2 `create_agent`.
+    IMPORTANT FOR KV-CACHE HIT RATE (85-95%+):
+    Keep `messages[0]` (SystemMessage) 100% STATIC across turns and tool loops!
+    Never inject mutable `plan_state`, `audio_context`, or live `memory_facts` here —
+    those are appended strictly at the tail inside `HumanMessage` so the entire prompt
+    prefix stays byte-identical and hits OpenAI / DeepSeek Prompt Caching on every step.
+    """
     ctx: OrchestratorRuntimeContext = request.runtime.context
-    store = request.runtime.store
-
-    memory_facts: list[str] = []
-    if store is not None:
-        for item in store.search(("creator_memory", ctx.owner or "director"), limit=30):
-            fact = str((item.value or {}).get("fact") or "").strip()
-            if fact and fact not in memory_facts:
-                memory_facts.append(fact)
-
-    compact_plan = dict(ctx.plan_state or {})
-    if compact_plan.get("synced_lyrics_lrc"):
-        lrc_lines = [l for l in str(compact_plan["synced_lyrics_lrc"]).splitlines() if l.strip()]
-        compact_plan["synced_lyrics_lrc"] = f"<已同步 {len(lrc_lines)} 行带精确 [mm:ss.xxx] 时间码歌词>"
-
-    context_lines = [
-        f"音频文件状态：{ctx.audio_context or '暂未上传音频（不影响先聊故事与按真实 LRC 时间轴写分镜）'}",
-        f"当前创作蓝图：{json.dumps(compact_plan, ensure_ascii=False)}",
-    ]
-    sections = [
-        ctx.system_prompt,
-        "## 当前会话状态\n" + "\n".join(f"- {line}" for line in context_lines),
-    ]
+    sections = [ctx.system_prompt]
     if ctx.available_skills_text:
         sections.append("## 可按需查阅的创作技能（调用 `read_agent_skill` 读取）\n" + ctx.available_skills_text)
-    if memory_facts:
-        sections.append(
-            "## 创作者长期记忆（来自 LangGraph Store，跨会话直接参考无需反复追问）\n"
-            + "\n".join(f"- {f}" for f in memory_facts)
-        )
-    if ctx.checkpoint_summary:
-        sections.append(
-            f"## 早期对话压缩记忆检查点（已无损压缩前 {ctx.compacted_upto} 条历史消息）\n{ctx.checkpoint_summary}"
-        )
     if ctx.explicit_skill_block:
         sections.append(ctx.explicit_skill_block)
     return "\n\n".join(sections)
@@ -206,6 +183,42 @@ def _assemble_run_result(
     )
 
 
+def _build_initial_session_context_note(runtime_ctx: OrchestratorRuntimeContext, store: Any) -> str:
+    """
+    Build a one-time frozen session preamble attached to the first message of a thread.
+    Because it lives in the message log (never mutating SystemMessage), every subsequent
+    tool step and follow-up turn gets a 100% prefix KV-cache hit!
+    """
+    parts: list[str] = []
+    if runtime_ctx.audio_context:
+        parts.append(f"- 音频状态：{runtime_ctx.audio_context}")
+
+    memory_facts: list[str] = []
+    if store is not None:
+        for item in store.search(("creator_memory", runtime_ctx.owner or "director"), limit=30):
+            fact = str((item.value or {}).get("fact") or "").strip()
+            if fact and fact not in memory_facts:
+                memory_facts.append(fact)
+    if memory_facts:
+        parts.append("- 创作者长期记忆：\n" + "\n".join(f"  - {f}" for f in memory_facts))
+
+    compact_plan = {k: v for k, v in (runtime_ctx.plan_state or {}).items() if v not in (None, "", [], {})}
+    if compact_plan.get("synced_lyrics_lrc"):
+        lrc_lines = [l for l in str(compact_plan["synced_lyrics_lrc"]).splitlines() if l.strip()]
+        compact_plan["synced_lyrics_lrc"] = f"<已同步 {len(lrc_lines)} 行带精确 [mm:ss.xxx] 时间码歌词>"
+    if compact_plan:
+        parts.append(f"- 当前初始设置：{json.dumps(compact_plan, ensure_ascii=False, sort_keys=True)}")
+
+    if runtime_ctx.checkpoint_summary:
+        parts.append(
+            f"- 早期对话压缩摘要（已压缩前 {runtime_ctx.compacted_upto} 条）：\n{runtime_ctx.checkpoint_summary}"
+        )
+
+    if not parts:
+        return ""
+    return "<session_context>\n" + "\n".join(parts) + "\n</session_context>\n\n"
+
+
 def _prepare_agent_and_input(
     *,
     chat_model: BaseChatModel,
@@ -214,6 +227,8 @@ def _prepare_agent_and_input(
     thread_id: str,
     max_steps: int,
 ):
+    from langchain_core.messages import HumanMessage
+
     store = get_langgraph_store()
     sync_owner_memory_into_store(runtime_ctx.owner, store)
     agent = build_orchestrator_graph(
@@ -229,7 +244,26 @@ def _prepare_agent_and_input(
     }
     existing_snapshot = agent.get_state(config)
     existing_msgs = list((existing_snapshot.values or {}).get("messages") or []) if existing_snapshot else []
-    input_messages = [lc_messages[-1]] if existing_msgs else list(lc_messages)
+    if not existing_msgs:
+        # Brand-new thread (Turn 1 or post-/compact): freeze session preamble onto the first HumanMessage
+        seeded = list(lc_messages)
+        preamble = _build_initial_session_context_note(runtime_ctx, store)
+        if preamble and seeded:
+            for idx, msg in enumerate(seeded):
+                if isinstance(msg, HumanMessage):
+                    seeded[idx] = HumanMessage(content=f"{preamble}{msg.content}")
+                    break
+        input_messages = seeded
+    else:
+        # Ongoing thread: append ONLY the new HumanMessage at the tail so the entire prefix stays 100% cached!
+        latest = lc_messages[-1]
+        if isinstance(latest, HumanMessage) and runtime_ctx.audio_file_path:
+            # Only append audio upload notice if this audio filename hasn't been mentioned in prior messages yet
+            audio_tag = runtime_ctx.audio_context.split("；")[0].strip()
+            prior_blob = "\n".join(str(getattr(m, "content", "")) for m in existing_msgs if isinstance(m, HumanMessage))
+            if audio_tag and audio_tag not in prior_blob:
+                latest = HumanMessage(content=f"<context_update>\n{runtime_ctx.audio_context}\n</context_update>\n\n{latest.content}")
+        input_messages = [latest]
     return agent, config, input_messages
 
 

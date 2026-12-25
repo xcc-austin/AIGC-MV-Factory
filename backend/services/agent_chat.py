@@ -27,14 +27,17 @@ from domain.schemas import (
     StyleProfileCreate,
     StyleTypography,
 )
-from infrastructure.providers.registry import provider_service
-from models.orm import AgentSessionRecord, SessionLocal
+from infrastructure.providers.registry import current_provider_owner, provider_service
+from models.agent_session import AgentSessionModel
+from models.base import SessionLocal
+from repositories.agent_session import AgentSessionRepository
 from services.agent_memory import (
     append_user_memory_facts,
     build_context_meta,
     compact_history_if_needed,
     format_user_memory_block,
 )
+from services.agent_run_manager import AgentRunRecord, agent_run_manager, format_sse_frame
 from services.jobs import create_job
 from services.uploads import get_upload, upload_abs_path
 from skills.registry import skill_registry
@@ -113,7 +116,7 @@ def _split_plan_and_checkpoint(raw_plan: dict[str, Any] | None) -> tuple[dict[st
     return copied, dict(checkpoint) if isinstance(checkpoint, dict) else {}
 
 
-def _to_public(record: AgentSessionRecord) -> AgentSession:
+def _to_public(record: AgentSessionModel) -> AgentSession:
     clean_plan, checkpoint = _split_plan_and_checkpoint(record.proposed_plan)
     visible_messages = _filter_visible_messages(record.messages)
     ctx_meta = build_context_meta(
@@ -137,6 +140,7 @@ def _to_public(record: AgentSessionRecord) -> AgentSession:
         pending_questions=list(record.pending_questions or []),
         proposed_plan=clean_plan,
         context_meta=ctx_meta,
+        active_run=agent_run_manager.get_active_summary(record.id, owner=record.owner),
         skills_loaded=[
             item
             for item in (record.skills_loaded or [])
@@ -321,7 +325,7 @@ def create_agent_session(db: Session, owner: str, payload: AgentSessionCreate) -
         stored_plan[CHECKPOINT_KEY] = checkpoint
 
     short_title = re.sub(r"/[a-zA-Z0-9_\-]+", "", payload.prompt).strip()[:28] or "新对话"
-    record = AgentSessionRecord(
+    record = AgentSessionModel(
         id=session_id,
         owner=owner,
         title=short_title,
@@ -462,11 +466,12 @@ def _prepare_director_invocation(
         if s.get("enabled")
     ]
 
-    if not provider_service.status().get(provider_name, {}).get("configured") and settings.APP_ENV != "test":
+    if not provider_service.is_configured(provider_name, owner=owner) and settings.APP_ENV != "test":
         raise HTTPException(
             status_code=503,
-            detail=f"当前模型渠道 ({provider_name}) 尚未配置 API Key，请切换到已连通的模型或检查 .env 配置",
+            detail=f"当前模型渠道 ({provider_name}) 尚未配置 API Key，请前往「厂商模型」添加你的 API Key 或切换其他已连通模型",
         )
+    current_provider_owner.set(owner)
 
     checkpoint, active_history, did_compact = compact_history_if_needed(
         messages=messages,
@@ -505,13 +510,16 @@ def _prepare_director_invocation(
 
 
 def create_agent_session_stream(owner: str, payload: AgentSessionCreate) -> Iterator[str]:
-    """End-to-end SSE stream for starting a new Orchestrator Agent session."""
+    """
+    Start a detached background Agent run for a brand-new session and attach an SSE subscriber.
+    The session + user message are persisted to SQLite IMMEDIATELY before the background thread starts,
+    so refreshing the page or switching tabs NEVER interrupts execution or loses the session.
+    """
     with SessionLocal() as db:
         if payload.audio_upload_id is not None:
             audio = get_upload(db, str(payload.audio_upload_id), owner)
             if audio.kind != "audio":
-                yield _sse_frame("error", {"detail": "所选文件不是音频格式"})
-                return
+                raise HTTPException(status_code=422, detail="所选文件不是音频格式")
 
         skills = _extract_slash_skills(payload.prompt, payload.selected_skills)
         now = datetime.now(timezone.utc).isoformat()
@@ -527,9 +535,42 @@ def create_agent_session_stream(owner: str, payload: AgentSessionCreate) -> Iter
             db, owner, str(payload.audio_upload_id) if payload.audio_upload_id else None, payload.lyrics_text
         )
         session_id = str(uuid4())
-        t0 = time.perf_counter()
+        short_title = re.sub(r"/[a-zA-Z0-9_\-]+", "", payload.prompt).strip()[:28] or "新对话"
+        resolved_provider = payload.provider_name or settings.DEFAULT_MODEL_PROVIDER
+        resolved_model = payload.model_name.strip()
 
+        record = AgentSessionModel(
+            id=session_id,
+            owner=owner,
+            title=short_title,
+            phase="chatting",
+            audio_upload_id=str(payload.audio_upload_id) if payload.audio_upload_id else None,
+            lyrics_text=payload.lyrics_text,
+            selected_skills=skills,
+            provider_name=resolved_provider,
+            model_name=resolved_model,
+            review_provider_name=payload.review_provider_name or settings.REVIEW_MODEL_PROVIDER,
+            review_model_name=payload.review_model_name.strip(),
+            image_model_name=payload.image_model_name.strip() or settings.GPT_IMAGE_MODEL,
+            messages=initial_messages,
+            pending_questions=[],
+            proposed_plan=seed_plan,
+            skills_loaded=[],
+        )
+        db.add(record)
+        db.commit()
+        db.refresh(record)
+        seed_public = _to_public(record).model_dump(mode="json")
+
+    def _worker(run_rec: AgentRunRecord) -> None:
+        t0 = time.perf_counter()
         try:
+            # Emit session + run metadata IMMEDIATELY so client persists session_id within milliseconds
+            run_rec.push_event("meta", {"session_id": session_id, "run_id": run_rec.run_id, "model_name": resolved_model})
+            seed_with_run = dict(seed_public)
+            seed_with_run["active_run"] = run_rec.public_summary()
+            run_rec.push_event("session", {"session": seed_with_run})
+
             chat_model, lc_messages, runtime_ctx, thread_id, checkpoint = _prepare_director_invocation(
                 session_id=session_id,
                 owner=owner,
@@ -537,15 +578,14 @@ def create_agent_session_stream(owner: str, payload: AgentSessionCreate) -> Iter
                 selected_skills=skills,
                 existing_plan=seed_plan,
                 existing_checkpoint=None,
-                provider_name=payload.provider_name,
-                model_name=payload.model_name,
+                provider_name=resolved_provider,
+                model_name=resolved_model,
                 reasoning_effort=payload.reasoning_effort,
                 audio_attached=payload.audio_upload_id is not None,
                 audio_context=audio_ctx,
                 audio_file_path=audio_abs_path,
                 lyrics_text=payload.lyrics_text,
             )
-            yield _sse_frame("meta", {"session_id": session_id, "model_name": payload.model_name})
 
             final_result = None
             for evt in stream_orchestrator_agent(
@@ -558,58 +598,62 @@ def create_agent_session_stream(owner: str, payload: AgentSessionCreate) -> Iter
                 if kind == "result":
                     final_result = evt["result"]
                 else:
-                    yield _sse_frame(str(kind), {k: v for k, v in evt.items() if k != "event"})
+                    run_rec.push_event(str(kind), {k: v for k, v in evt.items() if k != "event"})
 
             if final_result is None:
                 raise RuntimeError("智能体流意外结束，未产出回复")
 
             duration_sec = round(max(0.1, time.perf_counter() - t0), 1)
-            initial_messages.append(
-                {
-                    "role": "assistant",
-                    "content": final_result.assistant_message,
-                    "ts": datetime.now(timezone.utc).isoformat(),
-                    "phase": final_result.phase,
-                    "reasoning": final_result.reasoning,
-                    "tool_traces": final_result.tool_traces,
-                    "thinking_duration_sec": duration_sec,
-                    "questions": final_result.questions,
-                    "skills_loaded": final_result.visible_skills_loaded,
-                }
-            )
-            stored_plan = dict(final_result.proposed_plan)
-            if checkpoint.get("summary"):
-                stored_plan[CHECKPOINT_KEY] = checkpoint
-
-            short_title = re.sub(r"/[a-zA-Z0-9_\-]+", "", payload.prompt).strip()[:28] or "新对话"
-            record = AgentSessionRecord(
-                id=session_id,
-                owner=owner,
-                title=short_title,
-                phase=final_result.phase,
-                audio_upload_id=str(payload.audio_upload_id) if payload.audio_upload_id else None,
-                lyrics_text=payload.lyrics_text,
-                selected_skills=skills,
-                provider_name=payload.provider_name or settings.DEFAULT_MODEL_PROVIDER,
-                model_name=payload.model_name.strip(),
-                review_provider_name=payload.review_provider_name or settings.REVIEW_MODEL_PROVIDER,
-                review_model_name=payload.review_model_name.strip(),
-                image_model_name=payload.image_model_name.strip() or settings.GPT_IMAGE_MODEL,
-                messages=initial_messages,
-                pending_questions=final_result.questions,
-                proposed_plan=stored_plan,
-                skills_loaded=final_result.visible_skills_loaded,
-            )
-            db.add(record)
-            db.commit()
-            db.refresh(record)
-            public_session = _to_public(record)
-            yield _sse_frame("done", {"session": public_session.model_dump(mode="json")})
+            with SessionLocal() as write_db:
+                rec = AgentSessionRepository(write_db).get_by_id(session_id)
+                if rec is None:
+                    run_rec.push_event("error", {"detail": "会话已被删除"})
+                    return
+                msgs = list(rec.messages or [])
+                msgs.append(
+                    {
+                        "role": "assistant",
+                        "content": final_result.assistant_message,
+                        "ts": datetime.now(timezone.utc).isoformat(),
+                        "phase": final_result.phase,
+                        "reasoning": final_result.reasoning,
+                        "tool_traces": final_result.tool_traces,
+                        "thinking_duration_sec": duration_sec,
+                        "questions": final_result.questions,
+                        "skills_loaded": final_result.visible_skills_loaded,
+                    }
+                )
+                stored_plan = dict(final_result.proposed_plan)
+                if checkpoint.get("summary"):
+                    stored_plan[CHECKPOINT_KEY] = checkpoint
+                rec.messages = msgs
+                rec.phase = final_result.phase
+                rec.pending_questions = final_result.questions
+                rec.proposed_plan = stored_plan
+                rec.skills_loaded = final_result.visible_skills_loaded
+                write_db.commit()
+                write_db.refresh(rec)
+                public_session = _to_public(rec).model_dump(mode="json")
+                public_session["active_run"] = None
+            run_rec.push_event("done", {"session": public_session})
         except HTTPException as exc:
-            yield _sse_frame("error", {"detail": exc.detail})
+            run_rec.push_event("error", {"detail": exc.detail})
         except Exception as exc:
-            logger.exception("create_session_stream_failed provider=%s model=%s", payload.provider_name, payload.model_name)
-            yield _sse_frame("error", {"detail": f"模型流式调用失败：{exc}"})
+            logger.exception("create_session_stream_failed provider=%s model=%s", resolved_provider, resolved_model)
+            run_rec.push_event("error", {"detail": f"模型流式调用失败：{exc}"})
+
+    try:
+        run_rec = agent_run_manager.start_run(
+            session_id=session_id,
+            owner=owner,
+            title=short_title,
+            model_name=resolved_model,
+            worker_fn=_worker,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    return agent_run_manager.subscribe_sse(session_id, owner, run_id=run_rec.run_id)
 
 
 def reply_agent_session_stream(
@@ -617,19 +661,29 @@ def reply_agent_session_stream(
     session_id: str,
     payload: AgentMessageCreate,
 ) -> Iterator[str]:
-    """End-to-end SSE stream for replying inside an existing Orchestrator Agent session."""
-    with SessionLocal() as db:
-        if payload.content.strip().lower() == "/compact":
+    """
+    Start a detached background Agent run for a follow-up message and attach an SSE subscriber.
+    The user message is committed immediately so page refreshes / tab switches never lose context.
+    """
+    if payload.content.strip().lower() == "/compact":
+        with SessionLocal() as db:
             compacted = compact_agent_session(db, owner, session_id)
-            yield _sse_frame("done", {"session": compacted.model_dump(mode="json")})
-            return
+            session_dump = compacted.model_dump(mode="json")
 
+        def _compact_only() -> Iterator[str]:
+            yield format_sse_frame("done", {"session": session_dump})
+
+        return _compact_only()
+
+    if agent_run_manager.get_active_run(session_id, owner=owner) is not None:
+        raise HTTPException(status_code=409, detail="该会话正在后台思考输出中，请稍候或先切换到其他会话")
+
+    with SessionLocal() as db:
         record = _get_session_record(db, owner, session_id)
         if payload.audio_upload_id is not None:
             audio = get_upload(db, str(payload.audio_upload_id), owner)
             if audio.kind != "audio":
-                yield _sse_frame("error", {"detail": "所选文件不是音频格式"})
-                return
+                raise HTTPException(status_code=422, detail="所选文件不是音频格式")
             record.audio_upload_id = audio.id
         if payload.lyrics_text is not None:
             record.lyrics_text = payload.lyrics_text
@@ -653,28 +707,44 @@ def reply_agent_session_stream(
                 "skills": merged_skills,
             }
         )
+        record.messages = messages
+        record.pending_questions = []
+        db.commit()
+        db.refresh(record)
 
         clean_plan, existing_cp = _split_plan_and_checkpoint(record.proposed_plan)
         audio_ctx, audio_abs_path = _build_audio_context(db, owner, record.audio_upload_id, record.lyrics_text or "")
-        t0 = time.perf_counter()
+        snapshot_title = record.title
+        snapshot_provider = record.provider_name
+        snapshot_model = record.model_name
+        snapshot_audio_attached = bool(record.audio_upload_id)
+        snapshot_lyrics = record.lyrics_text or ""
+        seed_public = _to_public(record).model_dump(mode="json")
 
+    def _worker(run_rec: AgentRunRecord) -> None:
+        t0 = time.perf_counter()
         try:
+            # Emit session + run metadata IMMEDIATELY so client syncs active_run within milliseconds
+            run_rec.push_event("meta", {"session_id": session_id, "run_id": run_rec.run_id, "model_name": snapshot_model})
+            seed_with_run = dict(seed_public)
+            seed_with_run["active_run"] = run_rec.public_summary()
+            run_rec.push_event("session", {"session": seed_with_run})
+
             chat_model, lc_messages, runtime_ctx, thread_id, next_cp = _prepare_director_invocation(
-                session_id=record.id,
+                session_id=session_id,
                 owner=owner,
                 messages=messages,
                 selected_skills=merged_skills,
                 existing_plan=clean_plan,
                 existing_checkpoint=existing_cp,
-                provider_name=record.provider_name,
-                model_name=record.model_name,
+                provider_name=snapshot_provider,
+                model_name=snapshot_model,
                 reasoning_effort=payload.reasoning_effort or "high",
-                audio_attached=bool(record.audio_upload_id),
+                audio_attached=snapshot_audio_attached,
                 audio_context=audio_ctx,
                 audio_file_path=audio_abs_path,
-                lyrics_text=record.lyrics_text or "",
+                lyrics_text=snapshot_lyrics,
             )
-            yield _sse_frame("meta", {"session_id": record.id, "model_name": record.model_name})
 
             final_result = None
             for evt in stream_orchestrator_agent(
@@ -687,43 +757,94 @@ def reply_agent_session_stream(
                 if kind == "result":
                     final_result = evt["result"]
                 else:
-                    yield _sse_frame(str(kind), {k: v for k, v in evt.items() if k != "event"})
+                    run_rec.push_event(str(kind), {k: v for k, v in evt.items() if k != "event"})
 
             if final_result is None:
                 raise RuntimeError("智能体流意外结束，未产出回复")
 
             duration_sec = round(max(0.1, time.perf_counter() - t0), 1)
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": final_result.assistant_message,
-                    "ts": datetime.now(timezone.utc).isoformat(),
-                    "phase": final_result.phase,
-                    "reasoning": final_result.reasoning,
-                    "tool_traces": final_result.tool_traces,
-                    "thinking_duration_sec": duration_sec,
-                    "questions": final_result.questions,
-                    "skills_loaded": final_result.visible_skills_loaded,
-                }
-            )
-            stored_plan = dict(final_result.proposed_plan)
-            if next_cp.get("summary"):
-                stored_plan[CHECKPOINT_KEY] = next_cp
-
-            record.messages = messages
-            record.phase = final_result.phase
-            record.pending_questions = final_result.questions
-            record.proposed_plan = stored_plan
-            record.skills_loaded = final_result.visible_skills_loaded
-            db.commit()
-            db.refresh(record)
-            public_session = _to_public(record)
-            yield _sse_frame("done", {"session": public_session.model_dump(mode="json")})
+            with SessionLocal() as write_db:
+                rec = AgentSessionRepository(write_db).get_by_id(session_id)
+                if rec is None:
+                    run_rec.push_event("error", {"detail": "会话已被删除"})
+                    return
+                msgs = list(rec.messages or [])
+                msgs.append(
+                    {
+                        "role": "assistant",
+                        "content": final_result.assistant_message,
+                        "ts": datetime.now(timezone.utc).isoformat(),
+                        "phase": final_result.phase,
+                        "reasoning": final_result.reasoning,
+                        "tool_traces": final_result.tool_traces,
+                        "thinking_duration_sec": duration_sec,
+                        "questions": final_result.questions,
+                        "skills_loaded": final_result.visible_skills_loaded,
+                    }
+                )
+                stored_plan = dict(final_result.proposed_plan)
+                if next_cp.get("summary"):
+                    stored_plan[CHECKPOINT_KEY] = next_cp
+                rec.messages = msgs
+                rec.phase = final_result.phase
+                rec.pending_questions = final_result.questions
+                rec.proposed_plan = stored_plan
+                rec.skills_loaded = final_result.visible_skills_loaded
+                write_db.commit()
+                write_db.refresh(rec)
+                public_session = _to_public(rec).model_dump(mode="json")
+                public_session["active_run"] = None
+            run_rec.push_event("done", {"session": public_session})
         except HTTPException as exc:
-            yield _sse_frame("error", {"detail": exc.detail})
+            run_rec.push_event("error", {"detail": exc.detail})
         except Exception as exc:
             logger.exception("reply_session_stream_failed session_id=%s", session_id)
-            yield _sse_frame("error", {"detail": f"模型流式调用失败：{exc}"})
+            run_rec.push_event("error", {"detail": f"模型流式调用失败：{exc}"})
+
+    try:
+        run_rec = agent_run_manager.start_run(
+            session_id=session_id,
+            owner=owner,
+            title=snapshot_title,
+            model_name=snapshot_model,
+            worker_fn=_worker,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    return agent_run_manager.subscribe_sse(session_id, owner, run_id=run_rec.run_id)
+
+
+def subscribe_agent_session_stream(owner: str, session_id: str) -> Iterator[str]:
+    """
+    Re-attach an SSE client to an ongoing (or just-completed) background Agent run.
+    If the run already finished before re-attaching, immediately returns the latest persisted session via `done`.
+    """
+    with SessionLocal() as db:
+        record = _get_session_record(db, owner, session_id)
+        latest_public = _to_public(record).model_dump(mode="json")
+
+    active_or_recent = agent_run_manager.get_latest_run(session_id, owner=owner)
+    if active_or_recent is not None and active_or_recent.status == "running":
+        return agent_run_manager.subscribe_sse(session_id, owner, run_id=active_or_recent.run_id)
+
+    if (
+        active_or_recent is not None
+        and active_or_recent.status == "error"
+        and active_or_recent.finished_at is not None
+        and (time.time() - active_or_recent.finished_at) < 15.0
+    ):
+        err_msg = active_or_recent.error_detail or "智能体后台执行出错"
+
+        def _recent_error() -> Iterator[str]:
+            yield format_sse_frame("error", {"detail": err_msg})
+
+        return _recent_error()
+
+    def _already_done() -> Iterator[str]:
+        yield format_sse_frame("done", {"session": latest_public})
+
+    return _already_done()
 
 
 def compact_agent_session(db: Session, owner: str, session_id: str) -> AgentSession:
@@ -855,11 +976,7 @@ def confirm_and_launch_session(
 
 
 def list_agent_sessions(db: Session, owner: str) -> list[AgentSession]:
-    records = db.scalars(
-        select(AgentSessionRecord)
-        .where(AgentSessionRecord.owner == owner)
-        .order_by(AgentSessionRecord.updated_at.desc())
-    ).all()
+    records = AgentSessionRepository(db).list_by_owner(owner)
     return [_to_public(item) for item in records]
 
 
@@ -868,13 +985,13 @@ def get_agent_session(db: Session, owner: str, session_id: str) -> AgentSession:
 
 
 def delete_agent_session(db: Session, owner: str, session_id: str) -> None:
+    repo = AgentSessionRepository(db)
     record = _get_session_record(db, owner, session_id)
-    db.delete(record)
-    db.commit()
+    repo.delete(record)
 
 
-def _get_session_record(db: Session, owner: str, session_id: str) -> AgentSessionRecord:
-    record = db.get(AgentSessionRecord, session_id)
-    if record is None or record.owner != owner:
+def _get_session_record(db: Session, owner: str, session_id: str) -> AgentSessionModel:
+    record = AgentSessionRepository(db).get_by_owner(session_id, owner)
+    if record is None:
         raise HTTPException(status_code=404, detail="对话会话不存在")
     return record

@@ -1,4 +1,5 @@
 import type {
+  AgentActiveRun,
   AgentSession,
   AgentSkill,
   AgentToolTrace,
@@ -12,6 +13,9 @@ import type {
   StyleProfileInput,
   SystemStatus,
   UploadReference,
+  UserProvider,
+  UserProviderTestResult,
+  VendorPreset,
 } from "./types";
 
 const BASE = "/api/backend";
@@ -56,7 +60,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export interface AgentStreamHandlers {
-  onMeta?: (meta: { session_id: string; model_name?: string }) => void;
+  onMeta?: (meta: { session_id: string; run_id?: string; model_name?: string }) => void;
+  onSession?: (session: AgentSession) => void;
   onReasoningDelta?: (delta: string) => void;
   onToolStart?: (tool: { tool: string; label: string }) => void;
   onToolEnd?: (trace: AgentToolTrace) => void;
@@ -66,23 +71,10 @@ export interface AgentStreamHandlers {
   onError?: (detail: string) => void;
 }
 
-async function requestSSE(
-  path: string,
-  body: unknown,
+async function consumeSSE(
+  res: Response,
   handlers: AgentStreamHandlers,
-  signal?: AbortSignal,
 ): Promise<AgentSession | null> {
-  const res = await fetch(`${BASE}${path}`, {
-    method: "POST",
-    credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-    },
-    body: JSON.stringify(body),
-    signal,
-  });
-
   if (!res.ok) {
     let detail = `流式请求失败 (${res.status})`;
     try {
@@ -125,7 +117,9 @@ async function requestSSE(
     }
 
     if (eventName === "meta") {
-      handlers.onMeta?.(parsed as { session_id: string; model_name?: string });
+      handlers.onMeta?.(parsed as { session_id: string; run_id?: string; model_name?: string });
+    } else if (eventName === "session" && parsed.session) {
+      handlers.onSession?.(parsed.session as AgentSession);
     } else if (eventName === "reasoning_delta") {
       handlers.onReasoningDelta?.(String(parsed.delta || ""));
     } else if (eventName === "tool_start") {
@@ -168,6 +162,41 @@ async function requestSSE(
   return finalSession;
 }
 
+async function requestSSE(
+  path: string,
+  body: unknown,
+  handlers: AgentStreamHandlers,
+  signal?: AbortSignal,
+): Promise<AgentSession | null> {
+  const res = await fetch(`${BASE}${path}`, {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    },
+    body: JSON.stringify(body),
+    signal,
+  });
+  return consumeSSE(res, handlers);
+}
+
+async function subscribeSSE(
+  path: string,
+  handlers: AgentStreamHandlers,
+  signal?: AbortSignal,
+): Promise<AgentSession | null> {
+  const res = await fetch(`${BASE}${path}`, {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      Accept: "text/event-stream",
+    },
+    signal,
+  });
+  return consumeSSE(res, handlers);
+}
+
 export const api = {
   // Auth
   me: () => request<AuthStatus>("/auth/me"),
@@ -179,6 +208,40 @@ export const api = {
   systemStatus: () => request<SystemStatus>("/system/status"),
   getModels: () => request<ModelCatalog>("/models"),
   syncModels: () => request<ModelCatalog>("/models/sync", { method: "POST" }),
+
+  // Per-User Multi-Vendor & Third-Party Relay Providers
+  listVendorPresets: () => request<{ presets: VendorPreset[] }>("/user-providers/presets"),
+  listUserProviders: () => request<{ providers: UserProvider[] }>("/user-providers"),
+  createUserProvider: (payload: {
+    vendor: string;
+    display_name: string;
+    base_url: string;
+    api_key: string;
+    protocol?: string;
+    capability?: string;
+    default_model?: string;
+    models?: Array<string | { id: string; label?: string; tags?: string[] }>;
+    enabled?: boolean;
+    is_default?: boolean;
+    auto_sync?: boolean;
+  }) => request<UserProvider>("/user-providers", { method: "POST", body: JSON.stringify(payload) }),
+  updateUserProvider: (
+    id: string,
+    payload: Partial<{
+      display_name: string;
+      base_url: string;
+      api_key: string;
+      protocol: string;
+      capability: string;
+      default_model: string;
+      models: Array<string | { id: string; label?: string; tags?: string[] }>;
+      enabled: boolean;
+      is_default: boolean;
+    }>,
+  ) => request<UserProvider>(`/user-providers/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
+  deleteUserProvider: (id: string) => request<{ ok: boolean }>(`/user-providers/${id}`, { method: "DELETE" }),
+  syncUserProvider: (id: string) => request<UserProvider>(`/user-providers/${id}/sync`, { method: "POST" }),
+  testUserProvider: (id: string) => request<UserProviderTestResult>(`/user-providers/${id}/test`, { method: "POST" }),
 
   // Uploads (Audio / Reference Images / Lyrics)
   listUploads: (kind?: string) => request<UploadReference[]>(`/uploads${kind ? `?kind=${kind}` : ""}`),
@@ -268,9 +331,15 @@ export const api = {
   ) => request<AgentSkill>(`/skills/${encodeURIComponent(name)}`, { method: "PATCH", body: JSON.stringify(payload) }),
   deleteSkill: (name: string) => request<{ ok: boolean }>(`/skills/${encodeURIComponent(name)}`, { method: "DELETE" }),
 
-  // Interactive Conversational MV Director Agent (grill-me / superpowers confirmation)
+  // Interactive Conversational MV Director Agent (detached background SSE + replayable re-attach)
   listAgentSessions: () => request<AgentSession[]>("/agent/sessions"),
+  listActiveAgentRuns: () => request<{ runs: AgentActiveRun[] }>("/agent/sessions/active-runs"),
   getAgentSession: (id: string) => request<AgentSession>(`/agent/sessions/${id}`),
+  subscribeAgentSessionStream: (
+    id: string,
+    handlers: AgentStreamHandlers,
+    signal?: AbortSignal,
+  ) => subscribeSSE(`/agent/sessions/${id}/stream`, handlers, signal),
   createAgentSession: (payload: {
     prompt: string;
     selected_skills: string[];

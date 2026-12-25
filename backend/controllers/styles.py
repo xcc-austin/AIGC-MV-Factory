@@ -4,7 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, status
 
-from domain.schemas import StyleProfile, StyleProfileCreate, StyleProfileUpdate
+from schemas.style import StyleProfile, StyleProfileCreate, StyleProfileUpdate
 from services.auth import database_session, require_user
 from services.styles import create_style, delete_style, get_style, list_styles, update_style
 

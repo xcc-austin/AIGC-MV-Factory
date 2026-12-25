@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse
 
-from domain.schemas import UploadReference
+from schemas.upload import UploadReference
 from services.auth import database_session, require_user
 from services.uploads import get_upload, inspect_audio_meta, list_uploads, save_upload, upload_abs_path
 

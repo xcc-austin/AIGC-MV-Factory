@@ -8,15 +8,18 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agents.specialists.visual_critic import review_rendered_stills
 from config.settings import ROOT_DIR, settings
-from domain.schemas import MVJob, MVJobCreate, RenderCallbackPayload, StyleProfileCreate
 from infrastructure.cache.redis_client import redis_bus
 from infrastructure.mq.rabbitmq import QUEUE_PIPELINE_RUN, QUEUE_RENDER_EXECUTE, rabbitmq_client
-from models.orm import MVJobRecord, StyleProfileRecord
+from infrastructure.providers.registry import current_provider_owner
+from models.mv_job import MVJobModel
+from repositories.mv_job import MVJobRepository
+from repositories.style_profile import StyleProfileRepository
+from schemas.job import MVJob, MVJobCreate, RenderCallbackPayload
+from schemas.style import StyleProfileCreate
 from services.uploads import get_upload
 from skills.registry import skill_registry
 from workflows.mv_factory import (
@@ -29,7 +32,7 @@ from workflows.mv_factory import (
 logger = logging.getLogger("mvfactory.jobs")
 
 
-def _to_public(record: MVJobRecord) -> MVJob:
+def _to_public(record: MVJobModel) -> MVJob:
     cached = redis_bus.get_job_progress(record.id)
     status_val = str(cached.get("status", record.status)) if cached else record.status
     progress_val = int(cached.get("stage_progress", record.stage_progress)) if cached else record.stage_progress
@@ -82,8 +85,8 @@ def _resolve_style_snapshot(db: Session, owner: str, payload: MVJobCreate) -> tu
             payload.custom_style.model_dump(),
         )
     if payload.style_profile_id is not None:
-        record = db.get(StyleProfileRecord, str(payload.style_profile_id))
-        if record is None or record.owner != owner:
+        record = StyleProfileRepository(db).get_by_owner(str(payload.style_profile_id), owner)
+        if record is None:
             raise HTTPException(status_code=404, detail="所选自定义风格不存在")
         return record.id, {
             "name": record.name,
@@ -114,7 +117,7 @@ def create_job(db: Session, owner: str, payload: MVJobCreate) -> MVJob:
     style_id, style_snapshot = _resolve_style_snapshot(db, owner, payload)
     job_id = str(uuid4())
     now = datetime.now(timezone.utc).isoformat()
-    record = MVJobRecord(
+    record = MVJobModel(
         id=job_id,
         owner=owner,
         title=payload.title.strip(),
@@ -134,9 +137,7 @@ def create_job(db: Session, owner: str, payload: MVJobCreate) -> MVJob:
         current_message="任务已进入工厂队列，等待 Worker 领取...",
         stage_logs=[{"ts": now, "stage": "queued", "progress": 3, "message": "任务已创建并进入调度队列"}],
     )
-    db.add(record)
-    db.commit()
-    db.refresh(record)
+    MVJobRepository(db).add(record)
 
     dispatch_job(job_id)
     return _to_public(record)
@@ -229,15 +230,13 @@ def retry_render_only(db: Session, owner: str, job_id: str) -> MVJob:
 
 
 def list_jobs(db: Session, owner: str) -> list[MVJob]:
-    records = db.scalars(
-        select(MVJobRecord).where(MVJobRecord.owner == owner).order_by(MVJobRecord.created_at.desc())
-    ).all()
+    records = MVJobRepository(db).list_by_owner(owner)
     return [_to_public(item) for item in records]
 
 
-def get_job_record(db: Session, owner: str, job_id: str) -> MVJobRecord:
-    record = db.get(MVJobRecord, job_id)
-    if record is None or record.owner != owner:
+def get_job_record(db: Session, owner: str, job_id: str) -> MVJobModel:
+    record = MVJobRepository(db).get_by_owner(job_id, owner)
+    if record is None:
         raise HTTPException(status_code=404, detail="MV 任务不存在")
     return record
 
@@ -247,10 +246,10 @@ def get_job(db: Session, owner: str, job_id: str) -> MVJob:
 
 
 def delete_job(db: Session, owner: str, job_id: str) -> None:
+    repo = MVJobRepository(db)
     record = get_job_record(db, owner, job_id)
     redis_bus.mark_job_cancelled(record.id)
-    db.delete(record)
-    db.commit()
+    repo.delete(record)
 
 
 def verify_worker_token(provided_token: str | None) -> None:
@@ -265,7 +264,7 @@ def verify_worker_token(provided_token: str | None) -> None:
 
 def handle_render_callback(db: Session, payload: RenderCallbackPayload) -> dict[str, Any]:
     """Receive progress, QA stills, compile errors, or final MP4 notification from Node Remotion Worker."""
-    record = db.get(MVJobRecord, payload.job_id)
+    record = MVJobRepository(db).get_by_id(payload.job_id)
     if record is None:
         raise HTTPException(status_code=404, detail="MV 任务不存在")
     if record.cancelled:
@@ -305,6 +304,7 @@ def handle_render_callback(db: Session, payload: RenderCallbackPayload) -> dict[
         return {"ok": True, "action": "failed"}
 
     if payload.phase == "still_qa":
+        current_provider_owner.set(record.owner)
         abs_stills = [ROOT_DIR / rel for rel in payload.still_paths]
         report = review_rendered_stills(
             still_paths=abs_stills,

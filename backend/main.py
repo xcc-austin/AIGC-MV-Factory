@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from controllers.router import api_router
-from models.orm import init_db
+from models.base import init_db
 
 
 logging.basicConfig(

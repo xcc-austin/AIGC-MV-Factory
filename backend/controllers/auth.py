@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
-from domain.schemas import AuthStatus, LoginRequest
+from schemas.auth import AuthStatus, LoginRequest
 from services.auth import (
     SESSION_COOKIE_NAME,
     authenticate,

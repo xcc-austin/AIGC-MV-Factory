@@ -428,10 +428,13 @@ mv_factory_graph = build_mv_factory_graph()
 
 def regenerate_scenes_for_qa_fix(job_id: str, fix_feedback: str) -> bool:
     """Closed-loop QA self-healing: regenerate TSX scenes with compiler/critic feedback and re-enqueue render."""
+    from infrastructure.providers.registry import current_provider_owner
+
     with SessionLocal() as db:
         job = db.get(MVJobRecord, job_id)
         if job is None or job.cancelled:
             return False
+        current_provider_owner.set(job.owner)
         audio_record = get_upload(db, job.audio_upload_id, job.owner)
         audio_path = str(upload_abs_path(audio_record))
         blueprint = AudioBlueprint.model_validate(job.audio_blueprint)
@@ -496,6 +499,9 @@ def run_mv_pipeline_for_job(job_id: str) -> None:
             if job is None:
                 logger.warning("job_not_found job_id=%s", job_id)
                 return
+            from infrastructure.providers.registry import current_provider_owner
+
+            current_provider_owner.set(job.owner)
             audio_record = get_upload(db, job.audio_upload_id, job.owner)
             audio_path = upload_abs_path(audio_record)
             initial_state: MVFactoryState = {

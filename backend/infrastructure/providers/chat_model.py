@@ -34,7 +34,7 @@ def _message_payload(message: BaseMessage) -> dict[str, Any]:
                     "type": "function",
                     "function": {
                         "name": call["name"],
-                        "arguments": json.dumps(call["args"], ensure_ascii=False, separators=(",", ":")),
+                        "arguments": json.dumps(call["args"], ensure_ascii=False, separators=(",", ":"), sort_keys=True),
                     },
                 }
                 for call in message.tool_calls

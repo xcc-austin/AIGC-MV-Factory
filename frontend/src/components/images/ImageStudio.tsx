@@ -467,7 +467,7 @@ export const ImageStudio: React.FC<Props> = ({
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-slate-950/65 via-slate-950/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200" />
 
-                <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-white/92 backdrop-blur-sm text-slate-700 shadow-xs">
+                <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-white/95 backdrop-blur-sm text-slate-700 shadow-xs">
                   {img.operation === "edit" ? "图生图 / 融合" : "文生图"}
                 </span>
 

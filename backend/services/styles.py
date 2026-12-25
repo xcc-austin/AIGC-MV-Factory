@@ -3,10 +3,11 @@ from __future__ import annotations
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from domain.schemas import (
+from models.style_profile import StyleProfileModel
+from repositories.style_profile import StyleProfileRepository
+from schemas.style import (
     StyleMotionConfig,
     StylePalette,
     StyleProfile,
@@ -14,10 +15,9 @@ from domain.schemas import (
     StyleProfileUpdate,
     StyleTypography,
 )
-from models.orm import StyleProfileRecord
 
 
-def _to_public(record: StyleProfileRecord) -> StyleProfile:
+def _to_public(record: StyleProfileModel) -> StyleProfile:
     return StyleProfile(
         id=UUID(record.id),
         name=record.name,
@@ -39,23 +39,19 @@ def _to_public(record: StyleProfileRecord) -> StyleProfile:
 
 
 def list_styles(db: Session, owner: str) -> list[StyleProfile]:
-    records = db.scalars(
-        select(StyleProfileRecord)
-        .where(StyleProfileRecord.owner == owner)
-        .order_by(StyleProfileRecord.is_favorite.desc(), StyleProfileRecord.updated_at.desc())
-    ).all()
+    records = StyleProfileRepository(db).list_by_owner(owner)
     return [_to_public(item) for item in records]
 
 
 def get_style(db: Session, owner: str, style_id: str) -> StyleProfile:
-    record = db.get(StyleProfileRecord, style_id)
-    if record is None or record.owner != owner:
+    record = StyleProfileRepository(db).get_by_owner(style_id, owner)
+    if record is None:
         raise HTTPException(status_code=404, detail="自定义风格不存在")
     return _to_public(record)
 
 
 def create_style(db: Session, owner: str, payload: StyleProfileCreate) -> StyleProfile:
-    record = StyleProfileRecord(
+    record = StyleProfileModel(
         id=str(uuid4()),
         owner=owner,
         name=payload.name.strip(),
@@ -72,15 +68,14 @@ def create_style(db: Session, owner: str, payload: StyleProfileCreate) -> StyleP
         reference_image_ids=payload.reference_image_ids,
         is_favorite=payload.is_favorite,
     )
-    db.add(record)
-    db.commit()
-    db.refresh(record)
+    StyleProfileRepository(db).add(record)
     return _to_public(record)
 
 
 def update_style(db: Session, owner: str, style_id: str, payload: StyleProfileUpdate) -> StyleProfile:
-    record = db.get(StyleProfileRecord, style_id)
-    if record is None or record.owner != owner:
+    repo = StyleProfileRepository(db)
+    record = repo.get_by_owner(style_id, owner)
+    if record is None:
         raise HTTPException(status_code=404, detail="自定义风格不存在")
     updates = payload.model_dump(exclude_unset=True)
     for field, value in updates.items():
@@ -90,14 +85,13 @@ def update_style(db: Session, owner: str, style_id: str, payload: StyleProfileUp
             setattr(record, field, value.strip())
         else:
             setattr(record, field, value)
-    db.commit()
-    db.refresh(record)
+    repo.save(record)
     return _to_public(record)
 
 
 def delete_style(db: Session, owner: str, style_id: str) -> None:
-    record = db.get(StyleProfileRecord, style_id)
-    if record is None or record.owner != owner:
+    repo = StyleProfileRepository(db)
+    record = repo.get_by_owner(style_id, owner)
+    if record is None:
         raise HTTPException(status_code=404, detail="自定义风格不存在")
-    db.delete(record)
-    db.commit()
+    repo.delete(record)

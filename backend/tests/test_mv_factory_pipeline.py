@@ -4,6 +4,7 @@ import io
 import math
 import os
 import struct
+import time
 import wave
 
 os.environ["APP_ENV"] = "test"
@@ -246,6 +247,7 @@ def test_full_mv_factory_architecture_and_validations():
 
         class FakeLangGraphRelayModel(BaseChatModel):
             turn_idx: int = 0
+            gate: object = None
 
             @property
             def _llm_type(self) -> str:
@@ -255,6 +257,8 @@ def test_full_mv_factory_architecture_and_validations():
                 return self
 
             def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+                if self.gate is not None:
+                    self.gate.wait(timeout=3.0)
                 last_human = max((i for i, m in enumerate(messages) if m.type == "human"), default=-1)
                 turn_has_tool = any(isinstance(m, ToolMessage) for m in messages[last_human + 1 :])
                 if not turn_has_tool:
@@ -386,13 +390,13 @@ def test_full_mv_factory_architecture_and_validations():
                     )
                 return ChatResult(generations=[ChatGeneration(message=ai)])
 
-        turn_counter = {"n": 0}
+        turn_counter = {"n": 0, "gate": None}
         orig_model_builder = agent_chat_mod._build_orchestrator_chat_model
         orig_song_lookup = orch_tools_mod.lookup_song_database
 
         def fake_model_builder(*, provider_name, model_name, reasoning_effort="high"):
             turn_counter["n"] += 1
-            return FakeLangGraphRelayModel(turn_idx=turn_counter["n"])
+            return FakeLangGraphRelayModel(turn_idx=turn_counter["n"], gate=turn_counter["gate"])
 
         def fake_song_lookup(query: str):
             return {
@@ -448,8 +452,10 @@ def test_full_mv_factory_architecture_and_validations():
             assert tl[0]["keyframes"][1]["timecode"] == "00:18.5"
             assert len(r1.json()["proposed_plan"]["scenes_outline"]) == 2
             assert len(captured_contexts) == 2
+            # Verify SystemMessage is 100% byte-identical across turns for maximum Prompt KV-Cache hit rate!
+            assert str(captured_contexts[0][0].content) == str(captured_contexts[1][0].content)
             turn2_joined = "\n".join(str(m.content) for m in captured_contexts[1])
-            assert "用户偏好完全由代码推理生成的原创 16:9 视觉" in str(captured_contexts[1][0].content)
+            assert "用户偏好完全由代码推理生成的原创 16:9 视觉" in turn2_joined
             assert "站在伞下看着多少路人甲乙" in turn2_joined  # Turn 1 ToolMessage lyrics persisted in SqliteSaver!
             assert "去北极忘记你" in turn2_joined
 
@@ -484,9 +490,58 @@ def test_full_mv_factory_architecture_and_validations():
                 assert "text/event-stream" in (sse_res.headers.get("content-type") or "")
                 sse_body = "".join(sse_res.iter_text())
             assert "event: meta" in sse_body
+            assert "event: session" in sse_body
             assert "event: tool_end" in sse_body
             assert "event: done" in sse_body
             assert "Gareth.T" in sse_body
+
+            # Verify detached background execution SURVIVES early SSE disconnect (GeneratorExit on browser F5!)
+            # and supports live replayable re-attach via GET /api/agent/sessions/{id}/stream!
+            import json as _json
+            import threading as _threading
+            from domain.schemas import AgentSessionCreate
+
+            gate = _threading.Event()
+            turn_counter["n"] = 0
+            turn_counter["gate"] = gate
+
+            gen = agent_chat_mod.create_agent_session_stream(
+                "director",
+                AgentSessionCreate(prompt="去北极忘记你的mv制作纯代码", selected_skills=[]),
+            )
+            frame1 = next(gen)
+            frame2 = next(gen)
+            assert "event: meta" in frame1
+            assert "event: session" in frame2
+            sess_data_line = [ln for ln in frame2.splitlines() if ln.startswith("data:")][0]
+            detached_sess = _json.loads(sess_data_line[5:].strip())["session"]
+            detached_sid = detached_sess["id"]
+            assert detached_sess["active_run"]["status"] == "running"
+
+            # Simulate abrupt client disconnect (page refresh / tab switch) mid-stream!
+            gen.close()
+
+            # Immediately after client disconnected, the detached worker is STILL running on backend!
+            active_runs_res = client.get("/api/agent/sessions/active-runs")
+            assert active_runs_res.status_code == 200
+            active_ids = [r["session_id"] for r in active_runs_res.json()["runs"]]
+            assert detached_sid in active_ids
+
+            # Unblock the background LLM call and re-attach via GET /api/agent/sessions/{id}/stream!
+            gate.set()
+            with client.stream("GET", f"/api/agent/sessions/{detached_sid}/stream") as reattach_res:
+                assert reattach_res.status_code == 200
+                reattached_body = "".join(reattach_res.iter_text())
+            assert "event: meta" in reattached_body
+            assert "event: tool_end" in reattached_body
+            assert "event: done" in reattached_body
+            assert "Gareth.T" in reattached_body
+
+            # Confirm persisted session has assistant reply and no active_run left
+            final_detached = client.get(f"/api/agent/sessions/{detached_sid}").json()
+            assert final_detached["active_run"] is None
+            assert any(m["role"] == "assistant" and "Gareth.T" in m["content"] for m in final_detached["messages"])
+            turn_counter["gate"] = None
         finally:
             agent_chat_mod._build_orchestrator_chat_model = orig_model_builder
             orch_tools_mod.lookup_song_database = orig_song_lookup
@@ -502,3 +557,50 @@ def test_full_mv_factory_architecture_and_validations():
         assert client.get("/api/agent/sessions/memory").json()["facts"] == []
         assert client.delete("/api/skills/vaporwave-glitch-mv").status_code == 200
         assert client.delete("/api/skills/imported-cinema-skill").status_code == 200
+
+        # Verify Per-User Multi-Vendor & Third-Party Provider Hub (/api/user-providers)
+        presets_res = client.get("/api/user-providers/presets")
+        assert presets_res.status_code == 200
+        preset_vendors = {p["vendor"]: p for p in presets_res.json()["presets"]}
+        assert {"openai", "anthropic", "google", "deepseek", "qwen", "kimi", "zhipu", "xai", "openrouter", "siliconflow", "custom"}.issubset(preset_vendors.keys())
+        assert "claude-sonnet-5-6" in [m["id"] for m in preset_vendors["anthropic"]["models"]]
+        assert "gemini-4-carbon" in [m["id"] for m in preset_vendors["google"]["models"]]
+
+        add_up = client.post(
+            "/api/user-providers",
+            json={
+                "vendor": "anthropic",
+                "display_name": "我的 Claude 官方",
+                "base_url": "https://api.anthropic.com/v1",
+                "api_key": "sk-ant-test-secret-9999",
+                "protocol": "anthropic",
+                "capability": "llm",
+                "default_model": "claude-sonnet-5-6",
+                "is_default": True,
+                "auto_sync": False,
+            },
+        )
+        assert add_up.status_code == 201
+        created_up = add_up.json()
+        assert created_up["has_api_key"] is True
+        assert "sk-ant-test-secret-9999" not in str(created_up)  # Never leaks raw API key!
+        assert created_up["api_key_masked"].endswith("9999")
+
+        # Verify /api/models merges this user's own provider FIRST & uses it as user's default!
+        my_models = client.get("/api/models").json()
+        assert my_models["default_provider"] == created_up["provider_key"]
+        assert my_models["default_model"] == "claude-sonnet-5-6"
+        assert my_models["llm_providers"][0]["source"] == "user"
+        assert my_models["llm_providers"][0]["id"] == created_up["provider_key"]
+
+        # Verify ProviderService resolves this user's provider & key cleanly
+        from infrastructure.providers.registry import provider_service
+
+        rp, rm = provider_service.resolve_model(created_up["provider_key"], None, owner="director")
+        assert rp == created_up["provider_key"]
+        assert rm == "claude-sonnet-5-6"
+        assert provider_service.is_configured(created_up["provider_key"], owner="director") is True
+
+        # Clean up user provider
+        assert client.delete(f"/api/user-providers/{created_up['id']}").status_code == 200
+        assert client.get("/api/user-providers").json()["providers"] == []

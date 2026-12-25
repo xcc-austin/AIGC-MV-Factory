@@ -6,12 +6,12 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, UploadFile
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from config.settings import ROOT_DIR, settings
-from domain.schemas import UploadReference
-from models.orm import UploadRecord
+from models.upload import UploadModel
+from repositories.upload import UploadRepository
+from schemas.upload import UploadReference
 
 
 AUDIO_SUFFIXES = {".wav", ".mp3", ".flac", ".m4a", ".ogg", ".aac"}
@@ -60,7 +60,7 @@ def _validate_magic_bytes(kind: str, suffix: str, head: bytes) -> None:
             raise HTTPException(status_code=422, detail="不是有效的 WEBP 图片文件")
 
 
-def _to_public(record: UploadRecord) -> UploadReference:
+def _to_public(record: UploadModel) -> UploadReference:
     return UploadReference(
         id=UUID(record.id),
         filename=record.filename,
@@ -92,7 +92,7 @@ async def save_upload(db: Session, owner: str, file: UploadFile) -> UploadRefere
     target.write_bytes(content)
 
     text_content = content.decode("utf-8", errors="replace")[:32000] if kind == "lyrics" else ""
-    record = UploadRecord(
+    record = UploadModel(
         id=upload_id,
         owner=owner,
         filename=filename,
@@ -102,27 +102,24 @@ async def save_upload(db: Session, owner: str, file: UploadFile) -> UploadRefere
         size_bytes=len(content),
         text_content=text_content,
     )
-    db.add(record)
-    db.commit()
+    UploadRepository(db).add(record)
     return _to_public(record)
 
 
-def get_upload(db: Session, upload_id: str, owner: str | None = None) -> UploadRecord:
-    record = db.get(UploadRecord, upload_id)
-    if record is None or (owner is not None and record.owner != owner):
+def get_upload(db: Session, upload_id: str, owner: str | None = None) -> UploadModel:
+    repo = UploadRepository(db)
+    record = repo.get_by_owner(upload_id, owner) if owner is not None else repo.get_by_id(upload_id)
+    if record is None:
         raise HTTPException(status_code=404, detail="文件不存在")
     return record
 
 
 def list_uploads(db: Session, owner: str, kind: str | None = None) -> list[UploadReference]:
-    stmt = select(UploadRecord).where(UploadRecord.owner == owner)
-    if kind:
-        stmt = stmt.where(UploadRecord.kind == kind)
-    records = db.scalars(stmt.order_by(UploadRecord.created_at.desc())).all()
+    records = UploadRepository(db).list_by_owner(owner, kind=kind)
     return [_to_public(item) for item in records]
 
 
-def upload_abs_path(record: UploadRecord) -> Path:
+def upload_abs_path(record: UploadModel) -> Path:
     path = (ROOT_DIR / record.stored_path).resolve()
     if not path.is_file():
         raise HTTPException(status_code=404, detail="底层文件已丢失")

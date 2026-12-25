@@ -47,15 +47,65 @@ interface ImageProps {
 
 type Props = LLMProps | ImageProps;
 
-const ProviderGlyph: React.FC<{ providerId: string }> = ({ providerId }) => {
-  if (providerId === "deepseek") {
+const ProviderGlyph: React.FC<{ providerId: string; vendor?: string }> = ({ providerId, vendor }) => {
+  const key = (vendor || providerId || "").toLowerCase();
+  if (key.includes("deepseek")) {
     return (
       <span className="w-5 h-5 rounded-md bg-gradient-to-br from-blue-600 to-indigo-500 text-white flex items-center justify-center shrink-0 text-[10px] font-bold shadow-xs">
         D
       </span>
     );
   }
-  if (providerId === "gpt_image") {
+  if (key.includes("anthropic") || key.includes("claude")) {
+    return (
+      <span className="w-5 h-5 rounded-md bg-gradient-to-br from-amber-600 to-orange-500 text-white flex items-center justify-center shrink-0 text-[10px] font-bold shadow-xs">
+        C
+      </span>
+    );
+  }
+  if (key.includes("google") || key.includes("gemini")) {
+    return (
+      <span className="w-5 h-5 rounded-md bg-gradient-to-br from-sky-500 to-blue-600 text-white flex items-center justify-center shrink-0 text-[10px] font-bold shadow-xs">
+        G
+      </span>
+    );
+  }
+  if (key.includes("qwen")) {
+    return (
+      <span className="w-5 h-5 rounded-md bg-gradient-to-br from-violet-600 to-indigo-500 text-white flex items-center justify-center shrink-0 text-[10px] font-bold shadow-xs">
+        Q
+      </span>
+    );
+  }
+  if (key.includes("kimi")) {
+    return (
+      <span className="w-5 h-5 rounded-md bg-gradient-to-br from-slate-800 to-slate-600 text-white flex items-center justify-center shrink-0 text-[10px] font-bold shadow-xs">
+        K
+      </span>
+    );
+  }
+  if (key.includes("zhipu") || key.includes("glm")) {
+    return (
+      <span className="w-5 h-5 rounded-md bg-gradient-to-br from-cyan-600 to-blue-500 text-white flex items-center justify-center shrink-0 text-[10px] font-bold shadow-xs">
+        Z
+      </span>
+    );
+  }
+  if (key.includes("xai") || key.includes("grok")) {
+    return (
+      <span className="w-5 h-5 rounded-md bg-gradient-to-br from-zinc-900 to-zinc-700 text-white flex items-center justify-center shrink-0 text-[10px] font-bold shadow-xs">
+        X
+      </span>
+    );
+  }
+  if (key.includes("openrouter") || key.includes("siliconflow") || key.includes("custom")) {
+    return (
+      <span className="w-5 h-5 rounded-md bg-gradient-to-br from-emerald-500 to-teal-500 text-white flex items-center justify-center shrink-0 text-[10px] font-bold shadow-xs">
+        R
+      </span>
+    );
+  }
+  if (key.includes("image")) {
     return (
       <span className="w-5 h-5 rounded-md bg-gradient-to-br from-sky-500 to-cyan-400 text-white flex items-center justify-center shrink-0 shadow-xs">
         <ImageIcon className="w-3 h-3" />
@@ -135,7 +185,7 @@ export const ModelPickerPopover: React.FC<Props> = (props) => {
     if (found) activeLabel = found.label || found.id;
   }
 
-  const renderLLMRow = (item: ModelItem, provId: string) => {
+  const renderLLMRow = (item: ModelItem, provId: string, vendor?: string) => {
     if (props.kind !== "llm") return null;
     const selected = props.provider === provId && props.model === item.id;
     const isHovered = hoveredTarget?.provider === provId && hoveredTarget?.model === item.id;
@@ -157,7 +207,7 @@ export const ModelPickerPopover: React.FC<Props> = (props) => {
         }`}
       >
         <div className="flex items-center gap-2 min-w-0 flex-1">
-          <ProviderGlyph providerId={provId} />
+          <ProviderGlyph providerId={provId} vendor={vendor} />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-[12.5px] font-medium text-slate-900 truncate">
@@ -316,7 +366,7 @@ export const ModelPickerPopover: React.FC<Props> = (props) => {
                               {prov.models.length}
                             </span>
                           </div>
-                          {prov.models.map((m) => renderLLMRow(m, prov.id))}
+                          {prov.models.map((m) => renderLLMRow(m, prov.id, prov.vendor))}
                         </div>
                       );
                     })

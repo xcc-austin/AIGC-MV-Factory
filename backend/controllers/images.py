@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import FileResponse
 
-from domain.schemas import (
+from schemas.image import (
     GeneratedImage,
     ImageEditRequest,
     ImageGenerationRequest,

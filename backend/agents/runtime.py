@@ -110,10 +110,15 @@ def build_specialist_middleware(*, run_limit: int = 6, max_tool_retries: int = 2
 
 
 def build_orchestrator_summarization_middleware(chat_model: BaseChatModel) -> SummarizationMiddleware:
-    """Official LangChain v1 SummarizationMiddleware for rolling Codex-style context compaction."""
+    """
+    Official LangChain v1 SummarizationMiddleware configured as a HIGH-WATER safety net
+    aligned with the 258.4k effective window (272,000 * 95%).
+    Avoids premature mid-conversation compaction so Prompt KV-Cache hits stay >85-95%
+    and full verbatim turns + lyrics are preserved up to ~90-95% window utilization.
+    """
     return SummarizationMiddleware(
         model=chat_model,
-        trigger=("tokens", 9_000),
-        keep=("messages", 6),
-        trim_tokens_to_summarize=6_000,
+        trigger=("tokens", 245_000),
+        keep=("messages", 32),
+        trim_tokens_to_summarize=32_000,
     )

@@ -15,11 +15,15 @@ logger = logging.getLogger("mvfactory.agent.memory")
 
 MEMORY_DIR = ROOT_DIR / "workspace" / "memory"
 
-# Codex-style context window & rolling compaction thresholds
-CONTEXT_BUDGET_TOKENS = 24_000
-AUTO_COMPACT_TOKEN_THRESHOLD = 9_000
-AUTO_COMPACT_MIN_MESSAGES = 14
-HOT_WINDOW_MESSAGES = 6  # Auto-compact preserves the most recent 3 user+assistant turns verbatim
+# Codex-style context window & high-water rolling compaction thresholds (1M-class models)
+# Effective window: 272,000 * 95% = 258,400 tokens; auto-compact triggers at ~90% (~232,560 tokens)
+RAW_CONTEXT_WINDOW_TOKENS = 272_000
+EFFECTIVE_WINDOW_RATIO = 0.95
+CONTEXT_BUDGET_TOKENS = int(RAW_CONTEXT_WINDOW_TOKENS * EFFECTIVE_WINDOW_RATIO)  # 258,400
+AUTO_COMPACT_RATIO = 0.90
+AUTO_COMPACT_TOKEN_THRESHOLD = int(CONTEXT_BUDGET_TOKENS * AUTO_COMPACT_RATIO)  # 232,560
+AUTO_COMPACT_MIN_MESSAGES = 120
+HOT_WINDOW_MESSAGES = 24  # Auto-compact preserves the most recent 12 user+assistant turns verbatim
 MANUAL_HOT_WINDOW = 2  # Explicit /compact keeps the latest turn verbatim and folds everything earlier
 
 COMPACTION_SYSTEM_PROMPT = """你是 Codex 风格的上下文压缩引擎（Context Compactor）。

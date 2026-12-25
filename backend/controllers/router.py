@@ -11,12 +11,14 @@ from .skills import router as skills_router
 from .styles import router as styles_router
 from .system import router as system_router
 from .uploads import router as uploads_router
+from .user_providers import router as user_providers_router
 
 
 api_router = APIRouter(prefix="/api")
 api_router.include_router(system_router)
 api_router.include_router(auth_router)
 api_router.include_router(models_router)
+api_router.include_router(user_providers_router)
 api_router.include_router(agent_chat_router)
 api_router.include_router(uploads_router)
 api_router.include_router(styles_router)

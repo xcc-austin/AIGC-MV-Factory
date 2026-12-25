@@ -180,12 +180,14 @@ interface LiveStreamProps {
   liveText: string;
   activeTool: { tool: string; label: string } | null;
   liveToolTraces: AgentToolTrace[];
+  startedAtIso?: string | null;
 }
 
 /**
  * Real-Time SSE Streaming Assistant Turn:
  * Streams live DeepSeek/OpenAI native reasoning, live LangGraph tool calls (web_search / lookup_song_info),
  * and live Markdown answer tokens character-by-character!
+ * Survives page refreshes & session switching seamlessly by syncing elapsed time to backend `started_at`.
  */
 export const AgentThinkingTimeline: React.FC<LiveStreamProps> = ({
   skills,
@@ -194,17 +196,26 @@ export const AgentThinkingTimeline: React.FC<LiveStreamProps> = ({
   liveText,
   activeTool,
   liveToolTraces,
+  startedAtIso,
 }) => {
-  const [elapsed, setElapsed] = useState(0);
+  const computeElapsed = () => {
+    const parsed = startedAtIso ? Date.parse(startedAtIso) : NaN;
+    const startMs = Number.isFinite(parsed) ? parsed : Date.now();
+    return Number((Math.max(0, Date.now() - startMs) / 1000).toFixed(1));
+  };
+
+  const [elapsed, setElapsed] = useState<number>(() => computeElapsed());
   const [reasoningExpanded, setReasoningExpanded] = useState(true);
 
   useEffect(() => {
-    const start = Date.now();
+    const parsed = startedAtIso ? Date.parse(startedAtIso) : NaN;
+    const startMs = Number.isFinite(parsed) ? parsed : Date.now();
+    setElapsed(Number((Math.max(0, Date.now() - startMs) / 1000).toFixed(1)));
     const timer = window.setInterval(() => {
-      setElapsed(Number(((Date.now() - start) / 1000).toFixed(1)));
+      setElapsed(Number((Math.max(0, Date.now() - startMs) / 1000).toFixed(1)));
     }, 100);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [startedAtIso]);
 
   // Auto-collapse live reasoning slightly once main Markdown answer has flowed nicely, user can reopen anytime
   useEffect(() => {
@@ -214,12 +225,12 @@ export const AgentThinkingTimeline: React.FC<LiveStreamProps> = ({
   }, [liveText.length > 60]);
 
   const statusText = activeTool
-    ? activeTool.label
+    ? `${activeTool.label} · ${elapsed.toFixed(1)}s`
     : liveText
       ? `实时输出中 · ${elapsed.toFixed(1)}s`
       : liveReasoning
         ? `深度思考中 · ${elapsed.toFixed(1)}s`
-        : `连接智能体 · ${elapsed.toFixed(1)}s`;
+        : `后台思考中 · ${elapsed.toFixed(1)}s`;
 
   return (
     <div className="flex items-start gap-3 seed-step-in py-1">
@@ -233,6 +244,9 @@ export const AgentThinkingTimeline: React.FC<LiveStreamProps> = ({
           <span className="text-[10.5px] font-mono font-normal text-sky-600 bg-sky-50 border border-sky-100 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
             <Loader2 className="w-3 h-3 animate-spin" />
             {statusText}
+          </span>
+          <span className="text-[10px] font-normal text-slate-400 bg-slate-50 border border-slate-200/70 px-2 py-0.5 rounded-full">
+            后台持续运行 · 刷新或切走不中断
           </span>
         </div>
 

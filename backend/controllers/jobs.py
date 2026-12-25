@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse, StreamingResponse
 
 from config.settings import ROOT_DIR
-from domain.schemas import MVJob, MVJobCreate, RenderCallbackPayload
+from schemas.job import MVJob, MVJobCreate, RenderCallbackPayload
 from infrastructure.cache.redis_client import redis_bus
 from services.auth import database_session, require_user
 from services.jobs import (

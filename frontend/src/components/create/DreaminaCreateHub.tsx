@@ -51,6 +51,7 @@ interface Props {
   modelCatalog: ModelCatalog | null;
   sessions: AgentSession[];
   activeSession: AgentSession | null;
+  unreadCompletedIds?: Set<string>;
   jobs: MVJob[];
   onCatalogSynced: (catalog: ModelCatalog) => void;
   onSelectSession: (id: string) => void;
@@ -65,6 +66,7 @@ export const DreaminaCreateHub: React.FC<Props> = ({
   modelCatalog,
   sessions,
   activeSession,
+  unreadCompletedIds,
   jobs,
   onCatalogSynced,
   onSelectSession,
@@ -101,7 +103,13 @@ export const DreaminaCreateHub: React.FC<Props> = ({
   const [historyQuery, setHistoryQuery] = useState("");
   const historyRef = useRef<HTMLDivElement | null>(null);
 
-  const [sending, setSending] = useState(false);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const streamTokenRef = useRef(0);
+  const attachedRunIdRef = useRef<string | null>(null);
+  const prevViewedSessionIdRef = useRef<string | null>(activeSession?.id ?? null);
+
+  const [streamingSessionId, setStreamingSessionId] = useState<string | null>(null);
+  const [liveStartedAtIso, setLiveStartedAtIso] = useState<string | null>(null);
   const [optimisticUserMsg, setOptimisticUserMsg] = useState<string | null>(null);
   const [liveReasoning, setLiveReasoning] = useState("");
   const [liveText, setLiveText] = useState("");
@@ -116,6 +124,145 @@ export const DreaminaCreateHub: React.FC<Props> = ({
   const [launchedJob, setLaunchedJob] = useState<MVJob | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+
+  const isCurrentSessionStreaming = Boolean(
+    streamingSessionId === "__pending_new__"
+      ? !activeSession
+      : streamingSessionId
+        ? activeSession?.id === streamingSessionId
+        : activeSession?.active_run?.status === "running",
+  );
+
+  const clearLiveBuffers = () => {
+    setLiveReasoning("");
+    setLiveText("");
+    setActiveTool(null);
+    setLiveToolTraces([]);
+    setLiveStartedAtIso(null);
+  };
+
+  const detachLocalStream = () => {
+    streamTokenRef.current += 1;
+    if (streamAbortRef.current) {
+      streamAbortRef.current.abort();
+      streamAbortRef.current = null;
+    }
+    attachedRunIdRef.current = null;
+    setStreamingSessionId(null);
+    setOptimisticUserMsg(null);
+    clearLiveBuffers();
+  };
+
+  // On component unmount (e.g. navigating to another tab), disconnect ONLY local SSE reader;
+  // the backend Agent thread keeps running uninterrupted!
+  useEffect(() => {
+    return () => {
+      streamTokenRef.current += 1;
+      streamAbortRef.current?.abort();
+      streamAbortRef.current = null;
+    };
+  }, []);
+
+  // Automatically detach previous session's SSE reader when switching sessions, and seamlessly
+  // re-attach + replay buffered SSE events if the newly viewed session has an active background run!
+  useEffect(() => {
+    const nextSessionId = activeSession?.id ?? null;
+    const prevSessionId = prevViewedSessionIdRef.current;
+
+    if (prevSessionId !== nextSessionId) {
+      prevViewedSessionIdRef.current = nextSessionId;
+      detachLocalStream();
+    }
+
+    const activeRun = activeSession?.active_run;
+    if (!activeSession || !activeRun || activeRun.status !== "running") {
+      return;
+    }
+    if (attachedRunIdRef.current === activeRun.run_id) {
+      return;
+    }
+
+    const token = ++streamTokenRef.current;
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+    attachedRunIdRef.current = activeRun.run_id;
+    setStreamingSessionId(activeSession.id);
+    setOptimisticUserMsg(null);
+    setLiveReasoning("");
+    setLiveText("");
+    setActiveTool(activeRun.active_tool || null);
+    setLiveToolTraces([]);
+    setLiveStartedAtIso(activeRun.started_at || new Date().toISOString());
+
+    void api
+      .subscribeAgentSessionStream(
+        activeSession.id,
+        {
+          onMeta: (meta) => {
+            if (streamTokenRef.current !== token) return;
+            if (meta.run_id) attachedRunIdRef.current = meta.run_id;
+          },
+          onReasoningDelta: (delta) => {
+            if (streamTokenRef.current !== token) return;
+            setLiveReasoning((prev) => prev + delta);
+          },
+          onToolStart: (tool) => {
+            if (streamTokenRef.current !== token) return;
+            setActiveTool(tool);
+          },
+          onToolEnd: (trace) => {
+            if (streamTokenRef.current !== token) return;
+            setActiveTool(null);
+            setLiveToolTraces((prev) => [...prev, trace]);
+          },
+          onTextDelta: (delta) => {
+            if (streamTokenRef.current !== token) return;
+            setActiveTool(null);
+            setLiveText((prev) => prev + delta);
+          },
+          onTextReset: () => {
+            if (streamTokenRef.current !== token) return;
+            setLiveText("");
+          },
+          onDone: (finalSess) => {
+            if (streamTokenRef.current !== token) return;
+            onSessionUpdated(finalSess);
+          },
+        },
+        controller.signal,
+      )
+      .then((finalSess) => {
+        if (streamTokenRef.current !== token) return;
+        if (!finalSess) {
+          void api
+            .getAgentSession(activeSession.id)
+            .then((fresh) => {
+              if (streamTokenRef.current === token) onSessionUpdated(fresh);
+            })
+            .catch(() => {});
+        }
+      })
+      .catch((err: unknown) => {
+        if (streamTokenRef.current !== token) return;
+        const isAbort = err instanceof Error && err.name === "AbortError";
+        if (!isAbort) {
+          notify((err as Error).message, "error");
+          void api
+            .getAgentSession(activeSession.id)
+            .then((fresh) => {
+              if (streamTokenRef.current === token) onSessionUpdated(fresh);
+            })
+            .catch(() => {});
+        }
+      })
+      .finally(() => {
+        if (streamTokenRef.current !== token) return;
+        streamAbortRef.current = null;
+        attachedRunIdRef.current = null;
+        setStreamingSessionId(null);
+        clearLiveBuffers();
+      });
+  }, [activeSession?.id, activeSession?.active_run?.run_id, activeSession?.active_run?.status]);
 
   useEffect(() => {
     if (activeSession) {
@@ -190,7 +337,7 @@ export const DreaminaCreateHub: React.FC<Props> = ({
   }, [
     activeSession?.messages?.length,
     optimisticUserMsg,
-    sending,
+    isCurrentSessionStreaming,
     liveText.length,
     liveReasoning.length,
     liveToolTraces.length,
@@ -299,6 +446,8 @@ export const DreaminaCreateHub: React.FC<Props> = ({
 
   const renderSessionSwitcher = (align: "right" | "center" = "right") => {
     if (sessions.length === 0) return null;
+    const runningCount = sessions.filter((s) => s.active_run?.status === "running").length;
+    const unreadCount = unreadCompletedIds ? sessions.filter((s) => unreadCompletedIds.has(s.id)).length : 0;
     return (
       <div ref={historyRef} className="relative">
         <button
@@ -308,8 +457,21 @@ export const DreaminaCreateHub: React.FC<Props> = ({
             historyOpen ? "bg-sky-50 text-sky-700 border border-sky-200" : "seed-btn-ghost"
           }`}
         >
-          <History className="w-3.5 h-3.5 text-sky-600" />
+          {runningCount > 0 ? (
+            <Loader2 className="w-3.5 h-3.5 text-sky-600 animate-spin" />
+          ) : (
+            <History className="w-3.5 h-3.5 text-sky-600" />
+          )}
           <span>历史会话 ({sessions.length})</span>
+          {runningCount > 0 ? (
+            <span className="text-[9.5px] px-1.5 py-0.2 rounded-full bg-sky-500 text-white font-semibold leading-tight">
+              {runningCount} 思考中
+            </span>
+          ) : unreadCount > 0 ? (
+            <span className="text-[9.5px] px-1.5 py-0.2 rounded-full bg-emerald-500 text-white font-semibold leading-tight">
+              {unreadCount} 新回复
+            </span>
+          ) : null}
         </button>
 
         {historyOpen ? (
@@ -348,12 +510,17 @@ export const DreaminaCreateHub: React.FC<Props> = ({
               ) : (
                 filteredHistorySessions.map((sess) => {
                   const isCurrent = activeSession?.id === sess.id;
-                  const phaseLabel =
-                    sess.phase === "launched"
-                      ? "已生成"
-                      : sess.phase === "awaiting_confirmation"
-                        ? "待确认"
-                        : "对话中";
+                  const isRunning = sess.active_run?.status === "running";
+                  const isUnread = Boolean(unreadCompletedIds?.has(sess.id));
+                  const phaseLabel = isRunning
+                    ? `思考中 ${Math.max(1, Math.round(sess.active_run?.elapsed_sec || 0))}s`
+                    : isUnread
+                      ? "新回复"
+                      : sess.phase === "launched"
+                        ? "已生成"
+                        : sess.phase === "awaiting_confirmation"
+                          ? "待确认"
+                          : "对话中";
                   return (
                     <button
                       key={sess.id}
@@ -363,29 +530,47 @@ export const DreaminaCreateHub: React.FC<Props> = ({
                         setHistoryOpen(false);
                       }}
                       className={`w-full text-left px-3 py-2 rounded-xl transition flex items-start justify-between gap-2 ${
-                        isCurrent ? "bg-sky-50/90 border border-sky-200/80" : "hover:bg-slate-50 border border-transparent"
+                        isCurrent
+                          ? "bg-sky-50/90 border border-sky-200/80"
+                          : isRunning
+                            ? "bg-sky-50/40 hover:bg-sky-50/80 border border-sky-100"
+                            : "hover:bg-slate-50 border border-transparent"
                       }`}
                     >
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <MessageSquare className="w-3 h-3 text-sky-500 shrink-0" />
+                          {isRunning ? (
+                            <Loader2 className="w-3 h-3 text-sky-500 animate-spin shrink-0" />
+                          ) : (
+                            <MessageSquare className="w-3 h-3 text-sky-500 shrink-0" />
+                          )}
                           <span className="text-xs font-medium text-slate-900 truncate">{sess.title}</span>
                         </div>
                         <div className="flex items-center gap-2 text-[10px] text-slate-400 font-mono">
-                          <span className="inline-flex items-center gap-0.5">
-                            <Clock className="w-2.5 h-2.5" />
-                            {sess.messages.length} 条
-                          </span>
-                          <span className="truncate">{sess.model_name || "Auto"}</span>
+                          {isRunning && sess.active_run?.active_tool?.label ? (
+                            <span className="text-sky-600 truncate">{sess.active_run.active_tool.label}</span>
+                          ) : (
+                            <>
+                              <span className="inline-flex items-center gap-0.5">
+                                <Clock className="w-2.5 h-2.5" />
+                                {sess.messages.length} 条
+                              </span>
+                              <span className="truncate">{sess.model_name || "Auto"}</span>
+                            </>
+                          )}
                         </div>
                       </div>
                       <span
                         className={`text-[9.5px] px-1.5 py-0.5 rounded-full shrink-0 font-medium ${
-                          sess.phase === "launched"
-                            ? "bg-emerald-50 text-emerald-700"
-                            : sess.phase === "awaiting_confirmation"
-                              ? "bg-amber-50 text-amber-700"
-                              : "bg-sky-50 text-sky-700"
+                          isRunning
+                            ? "bg-sky-500 text-white"
+                            : isUnread
+                              ? "bg-emerald-500 text-white"
+                              : sess.phase === "launched"
+                                ? "bg-emerald-50 text-emerald-700"
+                                : sess.phase === "awaiting_confirmation"
+                                  ? "bg-amber-50 text-amber-700"
+                                  : "bg-sky-50 text-sky-700"
                         }`}
                       >
                         {phaseLabel}
@@ -483,34 +668,66 @@ export const DreaminaCreateHub: React.FC<Props> = ({
       return;
     }
 
-    setSending(true);
+    if (isCurrentSessionStreaming) {
+      notify("当前会话正在后台思考中，你可以先切换其他会话或新建对话继续创作", "info");
+      return;
+    }
+
+    const token = ++streamTokenRef.current;
+    streamAbortRef.current?.abort();
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+
+    setStreamingSessionId(activeSession ? activeSession.id : "__pending_new__");
     setSlashOpen(false);
     setOptimisticUserMsg(text);
     setLiveReasoning("");
     setLiveText("");
     setActiveTool(null);
     setLiveToolTraces([]);
+    setLiveStartedAtIso(new Date().toISOString());
     if (!overrideText) setPrompt("");
 
     const streamHandlers = {
+      onMeta: (meta: { session_id: string; run_id?: string; model_name?: string }) => {
+        if (streamTokenRef.current !== token) return;
+        if (meta.run_id) attachedRunIdRef.current = meta.run_id;
+        if (meta.session_id) setStreamingSessionId(meta.session_id);
+      },
+      onSession: (sess: AgentSession) => {
+        if (streamTokenRef.current !== token) return;
+        if (sess.active_run?.run_id) attachedRunIdRef.current = sess.active_run.run_id;
+        setStreamingSessionId(sess.id);
+        setLiveStartedAtIso(sess.active_run?.started_at || new Date().toISOString());
+        setOptimisticUserMsg(null);
+        prevViewedSessionIdRef.current = sess.id;
+        onSessionUpdated(sess);
+      },
       onReasoningDelta: (delta: string) => {
+        if (streamTokenRef.current !== token) return;
         setLiveReasoning((prev) => prev + delta);
       },
       onToolStart: (tool: { tool: string; label: string }) => {
+        if (streamTokenRef.current !== token) return;
         setActiveTool(tool);
       },
       onToolEnd: (trace: AgentToolTrace) => {
+        if (streamTokenRef.current !== token) return;
         setActiveTool(null);
         setLiveToolTraces((prev) => [...prev, trace]);
       },
       onTextDelta: (delta: string) => {
+        if (streamTokenRef.current !== token) return;
         setActiveTool(null);
         setLiveText((prev) => prev + delta);
       },
       onTextReset: () => {
+        if (streamTokenRef.current !== token) return;
         setLiveText("");
       },
       onDone: (session: AgentSession) => {
+        if (streamTokenRef.current !== token) return;
+        prevViewedSessionIdRef.current = session.id;
         onSessionUpdated(session);
       },
     };
@@ -533,6 +750,7 @@ export const DreaminaCreateHub: React.FC<Props> = ({
             image_model_name: imageModel,
           },
           streamHandlers,
+          controller.signal,
         );
       } else {
         await api.replyAgentSessionStream(
@@ -547,18 +765,32 @@ export const DreaminaCreateHub: React.FC<Props> = ({
             reasoning_effort: reasoningEffort,
           },
           streamHandlers,
+          controller.signal,
         );
       }
     } catch (err) {
-      notify((err as Error).message, "error");
-      if (!overrideText) setPrompt(text);
+      if (streamTokenRef.current !== token) return;
+      const isAbort = err instanceof Error && err.name === "AbortError";
+      if (!isAbort) {
+        notify((err as Error).message, "error");
+        if (!overrideText) setPrompt(text);
+        const failedSid = prevViewedSessionIdRef.current || activeSession?.id;
+        if (failedSid) {
+          void api
+            .getAgentSession(failedSid)
+            .then((fresh) => {
+              if (streamTokenRef.current === token) onSessionUpdated(fresh);
+            })
+            .catch(() => {});
+        }
+      }
     } finally {
-      setSending(false);
+      if (streamTokenRef.current !== token) return;
+      streamAbortRef.current = null;
+      attachedRunIdRef.current = null;
+      setStreamingSessionId(null);
       setOptimisticUserMsg(null);
-      setLiveReasoning("");
-      setLiveText("");
-      setActiveTool(null);
-      setLiveToolTraces([]);
+      clearLiveBuffers();
     }
   };
 
@@ -811,7 +1043,9 @@ export const DreaminaCreateHub: React.FC<Props> = ({
                 }}
                 placeholder={
                   compact
-                    ? "继续和主控 Agent 聊天、补充细节或微调方案，输入 / 挂载技能（Enter 发送，Shift+Enter 换行）..."
+                    ? isCurrentSessionStreaming
+                      ? "当前会话后台思考中，你可以自由切换其他对话/页面或刷新，完成后将自动提醒..."
+                      : "继续和主控 Agent 聊天、补充细节或微调方案，输入 / 挂载技能（Enter 发送，Shift+Enter 换行）..."
                     : "聊聊你想做什么样的 MV、随口提一首歌或一段画面灵感（左侧 + 可上传音频，输入 / 挂载技能）..."
                 }
                 className="w-full bg-transparent text-[13px] text-slate-800 placeholder:text-slate-400 focus:outline-none resize-none leading-relaxed"
@@ -878,15 +1112,15 @@ export const DreaminaCreateHub: React.FC<Props> = ({
 
               <button
                 type="button"
-                disabled={sending || !prompt.trim()}
+                disabled={isCurrentSessionStreaming || !prompt.trim()}
                 onClick={() => void sendMessage()}
                 className={`w-8 h-8 rounded-full flex items-center justify-center transition-all shrink-0 ${
-                  prompt.trim()
+                  !isCurrentSessionStreaming && prompt.trim()
                     ? "seed-btn-dark"
                     : "bg-slate-200/80 text-slate-400 cursor-not-allowed"
                 }`}
               >
-                {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUp className="w-4 h-4" />}
+                {isCurrentSessionStreaming ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUp className="w-4 h-4" />}
               </button>
             </div>
           </div>
@@ -945,7 +1179,7 @@ export const DreaminaCreateHub: React.FC<Props> = ({
   );
 
   // ---------------- CODEX / ANTIGRAVITY-GRADE SPLIT CHAT VIEW ----------------
-  if (activeSession || sending) {
+  if (activeSession || isCurrentSessionStreaming) {
     const sessionMessages = activeSession?.messages || [];
     const plan = activeSession?.proposed_plan || {};
     const effectiveAudio = uploadedAudio?.id || activeSession?.audio_upload_id || null;
@@ -964,20 +1198,23 @@ export const DreaminaCreateHub: React.FC<Props> = ({
             <div className="flex items-center gap-2 flex-1 min-w-0">
               <span className="text-sm font-semibold text-slate-900 truncate">{headerTitle}</span>
               <span
-                className={`shrink-0 text-[10px] font-medium px-2 py-0.5 rounded-full border ${
-                  headerPhase === "launched"
-                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                    : headerPhase === "awaiting_confirmation"
-                      ? "bg-amber-50 text-amber-700 border-amber-200"
-                      : "bg-sky-50 text-sky-700 border-sky-200"
+                className={`shrink-0 text-[10px] font-medium px-2 py-0.5 rounded-full border inline-flex items-center gap-1 ${
+                  isCurrentSessionStreaming
+                    ? "bg-sky-50 text-sky-700 border-sky-200"
+                    : headerPhase === "launched"
+                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                      : headerPhase === "awaiting_confirmation"
+                        ? "bg-amber-50 text-amber-700 border-amber-200"
+                        : "bg-sky-50 text-sky-700 border-sky-200"
                 }`}
               >
-                {headerPhase === "launched"
-                  ? "子 Agent 执行中"
-                  : headerPhase === "awaiting_confirmation"
-                    ? "分镜已就绪 · 待批准执行"
-                    : sending
-                      ? "实时思考与输出中"
+                {isCurrentSessionStreaming ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : null}
+                {isCurrentSessionStreaming
+                  ? "后台持续思考输出中"
+                  : headerPhase === "launched"
+                    ? "子 Agent 执行中"
+                    : headerPhase === "awaiting_confirmation"
+                      ? "分镜已就绪 · 待批准执行"
                       : "对话共创中"}
               </span>
             </div>
@@ -1018,13 +1255,16 @@ export const DreaminaCreateHub: React.FC<Props> = ({
                             Codex 上下文滚动压缩
                           </span>
                           <span className="font-mono text-slate-500">
-                            ~{activeSession.context_meta.estimated_tokens} / {activeSession.context_meta.budget_tokens} tok
+                            ~{activeSession.context_meta.estimated_tokens >= 1000
+                              ? `${(activeSession.context_meta.estimated_tokens / 1000).toFixed(1)}k`
+                              : activeSession.context_meta.estimated_tokens}{" "}
+                            / {(activeSession.context_meta.budget_tokens / 1000).toFixed(1)}k tok
                           </span>
                         </div>
                         <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
                           <div
                             className={`h-full rounded-full transition-all duration-500 ${
-                              activeSession.context_meta.usage_percent > 75
+                              activeSession.context_meta.usage_percent >= 88
                                 ? "bg-amber-500"
                                 : "bg-gradient-to-r from-sky-400 to-blue-600"
                             }`}
@@ -1268,16 +1508,16 @@ export const DreaminaCreateHub: React.FC<Props> = ({
                       <ChatMarkdown content={msg.content} />
 
                       {/* Antigravity / Codex Interactive AskQuestion Card */}
-                      {isLastAssistant && !sending && activeSession && activeSession.pending_questions.length > 0 ? (
+                      {isLastAssistant && !isCurrentSessionStreaming && activeSession && activeSession.pending_questions.length > 0 ? (
                         <AskQuestionCard
                           questions={activeSession.pending_questions}
-                          disabled={sending}
+                          disabled={isCurrentSessionStreaming}
                           onSubmit={(replyText) => void sendMessage(replyText)}
                         />
                       ) : null}
 
                       {/* Structured Plan Confirmation Gate Card */}
-                      {isLastAssistant && !sending && activeSession?.phase === "awaiting_confirmation" ? (
+                      {isLastAssistant && !isCurrentSessionStreaming && activeSession?.phase === "awaiting_confirmation" ? (
                         <div className="rounded-2xl border border-sky-200 bg-white p-4 space-y-3 shadow-[0_12px_34px_-18px_rgba(2,132,199,0.28)]">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
@@ -1478,14 +1718,15 @@ export const DreaminaCreateHub: React.FC<Props> = ({
             </div>
           ) : null}
 
-          {sending ? (
+          {isCurrentSessionStreaming ? (
             <AgentThinkingTimeline
               skills={selectedSkills}
-              modelName={modelName}
+              modelName={activeSession?.active_run?.model_name || activeSession?.model_name || modelName}
               liveReasoning={liveReasoning}
               liveText={liveText}
               activeTool={activeTool}
               liveToolTraces={liveToolTraces}
+              startedAtIso={liveStartedAtIso || activeSession?.active_run?.started_at || null}
             />
           ) : null}
 

@@ -4,9 +4,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
 
-from domain.schemas import AgentMessageCreate, AgentSession, AgentSessionCreate
+from schemas.agent_session import (
+    AgentMessageCreate,
+    AgentSession,
+    AgentSessionConfirmRequest,
+    AgentSessionCreate,
+)
 from services.agent_chat import (
     compact_agent_session,
     confirm_and_launch_session,
@@ -17,17 +21,14 @@ from services.agent_chat import (
     list_agent_sessions,
     reply_agent_session,
     reply_agent_session_stream,
+    subscribe_agent_session_stream,
 )
 from services.agent_memory import clear_user_memory, load_user_memory_facts
+from services.agent_run_manager import agent_run_manager
 from services.auth import database_session, require_user
 
 
 router = APIRouter(prefix="/agent/sessions", tags=["agent"])
-
-
-class ConfirmSessionPayload(BaseModel):
-    audio_upload_id: UUID | None = None
-    lyrics_text: str | None = None
 
 
 @router.get("/memory")
@@ -41,6 +42,12 @@ def reset_memory(request: Request, db=Depends(database_session)):
     owner = require_user(request, db)
     clear_user_memory(owner)
     return {"ok": True}
+
+
+@router.get("/active-runs")
+def active_runs(request: Request, db=Depends(database_session)):
+    owner = require_user(request, db)
+    return {"runs": agent_run_manager.list_active_summaries(owner)}
 
 
 @router.get("", response_model=list[AgentSession])
@@ -75,6 +82,16 @@ def detail(session_id: UUID, request: Request, db=Depends(database_session)):
     return get_agent_session(db, require_user(request, db), str(session_id))
 
 
+@router.get("/{session_id}/stream")
+def attach_stream(session_id: UUID, request: Request, db=Depends(database_session)):
+    owner = require_user(request, db)
+    return StreamingResponse(
+        subscribe_agent_session_stream(owner, str(session_id)),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
+    )
+
+
 @router.post("/{session_id}/messages", response_model=AgentSession)
 def send_message(session_id: UUID, payload: AgentMessageCreate, request: Request, db=Depends(database_session)):
     return reply_agent_session(db, require_user(request, db), str(session_id), payload)
@@ -96,7 +113,7 @@ def compact(session_id: UUID, request: Request, db=Depends(database_session)):
 
 
 @router.post("/{session_id}/confirm")
-def confirm(session_id: UUID, payload: ConfirmSessionPayload, request: Request, db=Depends(database_session)):
+def confirm(session_id: UUID, payload: AgentSessionConfirmRequest, request: Request, db=Depends(database_session)):
     session, job = confirm_and_launch_session(
         db,
         require_user(request, db),
